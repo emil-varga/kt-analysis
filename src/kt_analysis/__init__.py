@@ -1,0 +1,33 @@
+"""
+kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid helium-4.
+"""
+
+from kt_analysis import config, fitting, rg_model
+
+__version__ = "0.1.0"
+__all__ = ["config", "fitting", "rg_model"]
+
+
+def main() -> None:
+    """CLI entrypoint displaying package information and available commands."""
+    print("=" * 60)
+    print("kt-analysis: 2D Superfluid Helium-4 Kosterlitz-Thouless Analysis")
+    print(f"Version: {__version__}")
+    print("=" * 60)
+    print("Available modules:")
+    print("  - kt_analysis.rg_model      : Run KT Renormalization Group theoretical solution")
+    print("  - kt_analysis.kt_plots      : AHNS dynamic scaling fits & publication figures")
+    print("  - kt_analysis.heatmap       : 2D acoustic response frequency vs temperature map")
+    print("  - kt_analysis.channel_10nm  : Process 10 nm nanochannel cooldown sweeps")
+    print("  - kt_analysis.channel_15nm  : Process 15 nm nanochannel cooldown sweeps")
+    print("  - kt_analysis.channel_20nm  : Process 20 nm nanochannel cooldown sweeps")
+    print("=" * 60)
+    print(f"Project root : {config.PROJECT_ROOT}")
+    print(f"Processed data: {config.PROCESSED_DATA_DIR}")
+    print(f"Reference data: {config.REFERENCE_DATA_DIR}")
+    print(f"Figures dir   : {config.FIGURES_DIR}")
+    print("=" * 60)
+
+
+if __name__ == "__main__":
+    main()

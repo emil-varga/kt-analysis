@@ -1,0 +1,26 @@
+[project]
+name = "kt-analysis"
+version = "0.1.0"
+description = "Kosterlitz-Thouless transition analysis in confined 2D superfluid helium-4"
+readme = "README.md"
+authors = [
+    { name = "Emil Varga", email = "varga.emil@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "ipykernel>=7.3.0",
+    "ipympl>=0.10.0",
+    "ipython>=9.17.1",
+    "jupyter>=1.1.1",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.3",
+    "pip>=26.2.1",
+    "scipy>=1.18.1",
+]
+
+[project.scripts]
+kt-analysis = "kt_analysis:main"
+
+[build-system]
+requires = ["uv_build>=0.12.9,<0.13.0"]
+build-backend = "uv_build"
