@@ -24,8 +24,8 @@ def run_20nm_analysis(save: bool = False, show_plots: bool = False):
     plt.close("all")
     N = 3
 
-    fig3, ax3 = plt.subplots(2, 1)
-    fig4, ax4 = plt.subplots(2, 1)
+    fig3, ax3 = plt.subplots(2, 1, sharex=True, sharey=True)
+    fig4, ax4 = plt.subplots(2, 1, sharex=True, sharey=True)
 
     # Meas 7
     folder_m7 = get_raw_data_path("20nm_cooldown", "meas_7")
@@ -192,4 +192,4 @@ def run_20nm_analysis(save: bool = False, show_plots: bool = False):
 
 
 if __name__ == "__main__":
-    run_20nm_analysis(save=False, show_plots=True)
+    run_20nm_analysis(save=True, show_plots=True)

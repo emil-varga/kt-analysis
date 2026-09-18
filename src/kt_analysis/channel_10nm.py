@@ -24,8 +24,8 @@ def run_10nm_analysis(save: bool = False, show_plots: bool = False):
     plt.close("all")
     N = 5
 
-    fig3, ax3 = plt.subplots(2, 1)
-    fig4, ax4 = plt.subplots(2, 1)
+    fig3, ax3 = plt.subplots(2, 1, sharex=True, sharey=True)
+    fig4, ax4 = plt.subplots(2, 1, sharex=True, sharey=True)
 
     # Meas 3 cooldown
     folder_m3 = get_raw_data_path("10nm_cooldown", "meas_3")
@@ -87,8 +87,8 @@ def run_10nm_analysis(save: bool = False, show_plots: bool = False):
         235,
         f01_dir=float(res4.f01_dir[-1]),
         f02_dir=float(res4.f02_dir[-1]),
-        f01_cr=220,
-        f02_cr=233,
+        f01_cr=float(res4.f01_cr[-1]),
+        f02_cr=float(res4.f02_cr[-1]),
         fcut=1000,
         N=N,
         reverse=True,
@@ -114,10 +114,10 @@ def run_10nm_analysis(save: bool = False, show_plots: bool = False):
         folder_m1,
         0,
         850,
-        f01_dir=736,
-        f02_dir=986,
-        f01_cr=736,
-        f02_cr=987,
+        f01_dir=float(res2.f01_dir[-1]),
+        f02_dir=float(res2.f02_dir[-1]),
+        f01_cr=float(res2.f01_cr[-1]),
+        f02_cr=float(res2.f02_cr[-1]),
         fcut=1500,
         N=N,
         reverse=True,
@@ -165,4 +165,4 @@ def run_10nm_analysis(save: bool = False, show_plots: bool = False):
 
 
 if __name__ == "__main__":
-    run_10nm_analysis(save=False, show_plots=True)
+    run_10nm_analysis(save=True, show_plots=True)
