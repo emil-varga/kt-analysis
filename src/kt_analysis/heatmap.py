@@ -25,27 +25,95 @@ except ImportError:
         return iterable
 
 
-from kt_analysis.config import get_figure_path, get_raw_data_path
+from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
+from kt_analysis.fitting import FitResult, RtoT, discover_and_sort_sweeps
 
 
 def generate_heatmap(
     folder: Optional[Union[str, Path]] = None,
+    fit_data: Optional[Union[FitResult, dict, str, Path]] = None,
+    overlay_fits: bool = True,
     save_fig: bool = True,
     show_plots: bool = False,
     output_filename: str = "heatmap.png",
     progress: bool = True,
-):
-    """Generate 2D acoustic response frequency vs temperature heatmaps."""
+    color_f0: str = "cyan",
+    color_f1: str = "red",
+    marker_size: float = 0.25,
+    show_legend: bool = True,
+    filter_superfluid: bool = True,
+    recalT: bool = True,
+) -> plt.Figure:
+    """
+    Generate 2D acoustic response frequency vs temperature heatmaps with optional fitted frequencies overlay.
+
+    Parameters
+    ----------
+    folder : str or Path, optional
+        Folder containing raw sweep .npy files or confinement name. Defaults to "15nm_cooldown".
+    fit_data : FitResult, dict, str, or Path, optional
+        Fitted resonance frequencies to plot on top of the heatmap. If None and overlay_fits is True,
+        loads from data/processed/15nm_meas6_cool.npy (or fits via channel_15nm if missing).
+    overlay_fits : bool, default True
+        Whether to overlay fitted resonance frequency modes on top of the heatmap.
+    save_fig : bool, default True
+        Whether to save figure to the figures folder.
+    show_plots : bool, default False
+        Whether to call plt.show().
+    output_filename : str, default "heatmap.png"
+        Filename to save within the standard figures directory.
+    progress : bool, default True
+        Whether to display a progress bar when processing raw sweeps.
+    color_f0 : str, default "cyan"
+        Marker color for mode 0 ($f_0$).
+    color_f1 : str, default "red"
+        Marker color for mode 1 ($f_1$).
+    marker_size : float, default 1.2
+        Point marker size for overlaid frequencies.
+    show_legend : bool, default True
+        Whether to display a legend for the overlaid modes in each panel.
+    filter_superfluid : bool, default True
+        Whether to filter out high-temperature post-transition fitting artifacts near and above T_lambda.
+    recalT : bool, default True
+        Whether to recalibrate temperature from thermometer resistance using RtoT().
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The constructed matplotlib figure object.
+    """
     plt.close("all")
 
-    if folder is None:
-        folder_path = get_raw_data_path("15nm_cooldown", "meas_6")
-    else:
-        folder_path = Path(folder)
-
-    files = sorted(glob(os.path.join(str(folder_path), "*.npy")))
+    target = "15nm_cooldown" if folder is None else folder
+    files, _ = discover_and_sort_sweeps(target, recalT=recalT, ascending=True)
     if not files:
-        raise FileNotFoundError(f"No .npy files found in {folder_path}")
+        raise FileNotFoundError(f"No .npy files found for {target}")
+
+    # Load fitted resonance frequencies if overlay is requested
+    fit_res: Optional[FitResult] = None
+    if overlay_fits:
+        if fit_data is not None:
+            if isinstance(fit_data, FitResult):
+                fit_res = fit_data
+            elif isinstance(fit_data, dict):
+                fit_res = FitResult.from_dict(fit_data)
+            elif isinstance(fit_data, (str, Path)):
+                fit_res = FitResult.load(fit_data)
+            else:
+                raise TypeError(f"Unsupported type for fit_data: {type(fit_data)}")
+        else:
+            default_processed = get_processed_data_path("15nm_meas6_cool.npy")
+            if default_processed.exists():
+                fit_res = FitResult.load(default_processed)
+            else:
+                try:
+                    from kt_analysis.channel_15nm import run_15nm_analysis
+
+                    data_dict = run_15nm_analysis(save=True)
+                    fit_res = FitResult.from_dict(data_dict)
+                except Exception as exc:
+                    print(f"Warning: Could not compute or load default fit data: {exc}")
+                    fit_res = None
 
     num = 1
     N = 15
@@ -80,7 +148,8 @@ def generate_heatmap(
         ycross_x = np.array(d["ycross_x (V)"])[mask]
         ycross_y = np.array(d["ycross_y (V)"])[mask]
 
-        T = d.get("TTRG_B (K)", 0.0)
+        R = d.get("TTRG_B (ohm)", 0.0)
+        T = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
         P = d.get("pressure (Torr)", 0.0)
         N = 5 if T <= 2.0 else 15
 
@@ -147,6 +216,8 @@ def generate_heatmap(
 
     ax[0].set_xlim([1.25, 2.18])
     ax[1].set_xlim([1.25, 2.18])
+    ax[0].set_ylim([f_masked.min(), fcut])
+    ax[1].set_ylim([f_masked.min(), fcut])
 
     ax[0].set_title("Direct", fontsize=7)
     ax[1].set_title("Cross", fontsize=7)
@@ -174,6 +245,79 @@ def generate_heatmap(
         spine.set_color("white")
     for spine in axins0.spines.values():
         spine.set_color("white")
+
+    # Overlay fitted resonance frequencies on main axes and insets
+    if overlay_fits and fit_res is not None:
+        T_fit = np.asarray(fit_res.T)
+        f01_d = np.asarray(fit_res.f01_dir)
+        f02_d = np.asarray(fit_res.f02_dir)
+        f01_c = np.asarray(fit_res.f01_cr)
+        f02_c = np.asarray(fit_res.f02_cr)
+
+        if filter_superfluid:
+            # Mask post-transition baseline / fitting artifacts near and above T_lambda
+            # f01 persists smoothly up to ~2.1755 K near T_lambda
+            # f02 drops and vanishes at ~2.1666 K; spurious fit locks to baseline ~1208 Hz above 2.17 K
+            m_f01_d = (T_fit <= 2.1755) & ~np.isnan(f01_d)
+            m_f02_d = (T_fit <= 2.1666) & ~np.isnan(f02_d)
+            m_f01_c = (T_fit <= 2.1755) & ~np.isnan(f01_c)
+            m_f02_c = (T_fit <= 2.1666) & ~np.isnan(f02_c)
+        else:
+            m_f01_d = ~np.isnan(f01_d)
+            m_f02_d = ~np.isnan(f02_d)
+            m_f01_c = ~np.isnan(f01_c)
+            m_f02_c = ~np.isnan(f02_c)
+
+        # Plot fitted resonance points on main panels
+        ax[0].plot(
+            T_fit[m_f01_d],
+            f01_d[m_f01_d],
+            "o",
+            color=color_f0,
+            ms=marker_size,
+            label=r"$f_0$",
+        )
+        ax[0].plot(
+            T_fit[m_f02_d],
+            f02_d[m_f02_d],
+            "o",
+            color=color_f1,
+            ms=marker_size,
+            label=r"$f_1$",
+        )
+        ax[1].plot(
+            T_fit[m_f01_c],
+            f01_c[m_f01_c],
+            "o",
+            color=color_f0,
+            ms=marker_size,
+            label=r"$f_0$",
+        )
+        ax[1].plot(
+            T_fit[m_f02_c],
+            f02_c[m_f02_c],
+            "o",
+            color=color_f1,
+            ms=marker_size,
+            label=r"$f_1$",
+        )
+
+        # Plot fitted resonance points on zoomed insets
+        axins0.plot(T_fit[m_f01_d], f01_d[m_f01_d], "o", color=color_f0, ms=marker_size)
+        axins0.plot(T_fit[m_f02_d], f02_d[m_f02_d], "o", color=color_f1, ms=marker_size)
+        axins1.plot(T_fit[m_f01_c], f01_c[m_f01_c], "o", color=color_f0, ms=marker_size)
+        axins1.plot(T_fit[m_f02_c], f02_c[m_f02_c], "o", color=color_f1, ms=marker_size)
+
+        if show_legend:
+            for a in ax:
+                a.legend(
+                    loc="upper right",
+                    framealpha=0.4,
+                    facecolor="black",
+                    edgecolor="white",
+                    fontsize=6,
+                    labelcolor="white",
+                )
 
     if save_fig:
         out_path = get_figure_path(output_filename)
