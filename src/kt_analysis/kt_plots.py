@@ -217,7 +217,7 @@ def ahns_2(T, rhosc2D, omega, D, a0, y0, scale_factor, v=0, C=0.1, return_full=F
     print(D)
 
     if return_full:
-        TKT = TKTs[np.argmin(abs(np.array(K_finals) - 2 / np.pi))]
+        TKT = TKTs[np.argmin(abs(np.array(K_finals) - 2 / np.pi))] if len(TKTs) > 0 else np.nan
         # print('Tohle je to spravne TKT (K):',TKT)
         return np.array(Q_inv_list), np.array(eps_re), TKT
 
@@ -461,11 +461,12 @@ for f01d0 in f01d0s:
 rhosb_over_rho = f01d**2 / f01d0**2
 ax_Tl.plot(T[:-1], rhosb_over_rho[:-1], "o", ms=2, label=rf"{Dc} nm")
 
-model = Model(den_func, independent_vars=["T"])
+model = Model(den_func, independent_vars=["T"], nan_policy="omit")
 p0 = model.make_params(Tc=2.165, k0=2.403, k1=-1.14, D=0.33)
 
-rhosb_over_rho_fit = rhosb_over_rho[T > 2.072]
-Tf01d_fit = T[T > 2.072]
+mask = (T > 2.072) & np.isfinite(rhosb_over_rho)
+rhosb_over_rho_fit = rhosb_over_rho[mask]
+Tf01d_fit = T[mask]
 result = model.fit(rhosb_over_rho_fit, p0, T=Tf01d_fit)
 fit = result.best_fit
 par_rhos = result.params
@@ -543,6 +544,10 @@ axin_r2.plot(t[T <= 2.1633], rhosc_c[T <= 2.1633], "P", ms=2, color="tab:blue")
 Q1dcut = np.concat((Q1d[T <= 2.15], Q1d[T >= 2.17]))
 Tf01dcut = np.concat((T[T <= 2.15], T[T >= 2.17]))
 f01dcut = np.concat((f01d[T <= 2.15], f01d[T >= 2.17]))
+mask_cut = np.isfinite(1 / Q1dcut)
+Q1dcut = Q1dcut[mask_cut]
+Tf01dcut = Tf01dcut[mask_cut]
+f01dcut = f01dcut[mask_cut]
 
 tab20 = plt.get_cmap("tab20")
 
@@ -882,11 +887,12 @@ for f01d0 in f01d0s:
 rhosb_over_rho = f01d**2 / f01d0**2
 ax_Tl.plot(T[:-10], rhosb_over_rho[:-10], "o", ms=2, label=rf"{Dc} nm")
 
-model = Model(den_func, independent_vars=["T"])
+model = Model(den_func, independent_vars=["T"], nan_policy="omit")
 p0 = model.make_params(Tc=2.165, k0=2.403, k1=-1.14, D=0.33)
 
-rhosb_over_rho_fit = rhosb_over_rho[T > 2.072][:-10]
-Tf01d_fit = T[T > 2.072][:-10]
+mask = (T > 2.072) & np.isfinite(rhosb_over_rho)
+rhosb_over_rho_fit = rhosb_over_rho[mask][:-10]
+Tf01d_fit = T[mask][:-10]
 result = model.fit(rhosb_over_rho_fit, p0, T=Tf01d_fit)
 fit = result.best_fit
 par_rhos = result.params
@@ -1306,11 +1312,12 @@ for f01d0 in f01d0s:
 rhosb_over_rho = f01d**2 / f01d0**2
 ax_Tl.plot(T, rhosb_over_rho, "o", ms=2, label=rf"{Dc} nm")
 
-model = Model(den_func, independent_vars=["T"])
+model = Model(den_func, independent_vars=["T"], nan_policy="omit")
 p0 = model.make_params(Tc=2.165, k0=2.403, k1=-1.14, D=0.33)
 
-rhosb_over_rho_fit = rhosb_over_rho[T > 2.072]
-Tf01d_fit = T[T > 2.072]
+mask = (T > 2.072) & np.isfinite(rhosb_over_rho)
+rhosb_over_rho_fit = rhosb_over_rho[mask]
+Tf01d_fit = T[mask]
 result = model.fit(rhosb_over_rho_fit, p0, T=Tf01d_fit)
 fit = result.best_fit
 par_rhos = result.params
@@ -1897,13 +1904,13 @@ for file in files:
     w1c = f01c / Q1c
     w2c = f02c / Q2c
 
-    if "cool" in file:
+    if "cool" in str(file):
         mar = "o"
         lab = "cooldown"
         s = 5
         col1 = "navy"
         col2 = "royalblue"
-    elif "warmup" in file:
+    elif "warmup" in str(file):
         mar = "x"
         lab = "warmup"
         s = 3
@@ -1913,7 +1920,7 @@ for file in files:
     Tc = 2.178580531718905  # fitted T_lambda for the 10nm resonator
 
     ax3[0].plot(Tc - Tf01d, 1 / Q1d, rf"{mar}", ms=s, mfc="None", color=col1, label=rf"$f_0$, {lab}")
-    if "cool" in file:
+    if "cool" in str(file):
         ax3[0].plot(
             Tc - Tf02d[Tc - Tf02d >= 0.0167],
             1 / Q2d[Tc - Tf02d >= 0.0167],

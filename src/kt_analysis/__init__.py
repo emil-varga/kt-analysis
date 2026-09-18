@@ -3,10 +3,27 @@ kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid h
 """
 
 from kt_analysis import config, fitting, rg_model
-from kt_analysis.fitting import FitResult, FitResults, process
+from kt_analysis.fitting import (
+    FitResult,
+    FitResults,
+    discover_and_sort_sweeps,
+    evaluate_mode_selection,
+    process,
+    process_confinement,
+)
 
 __version__ = "0.1.0"
-__all__ = ["config", "fitting", "rg_model", "FitResult", "FitResults", "process"]
+__all__ = [
+    "config",
+    "fitting",
+    "rg_model",
+    "FitResult",
+    "FitResults",
+    "process",
+    "process_confinement",
+    "discover_and_sort_sweeps",
+    "evaluate_mode_selection",
+]
 
 
 def main() -> None:
