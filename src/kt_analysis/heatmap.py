@@ -17,6 +17,14 @@ if os.environ.get("DISPLAY") is None:
 import matplotlib.pyplot as plt
 import numpy as np
 
+try:
+    from tqdm import tqdm
+except ImportError:
+
+    def tqdm(iterable, *args, **kwargs):
+        return iterable
+
+
 from kt_analysis.config import get_figure_path, get_raw_data_path
 
 
@@ -25,6 +33,7 @@ def generate_heatmap(
     save_fig: bool = True,
     show_plots: bool = False,
     output_filename: str = "heatmap.png",
+    progress: bool = True,
 ):
     """Generate 2D acoustic response frequency vs temperature heatmaps."""
     plt.close("all")
@@ -51,7 +60,12 @@ def generate_heatmap(
     xcr_rs = []
     fcut = 1500
 
-    for file in files:
+    for file in tqdm(
+        files,
+        desc="Generating heatmap",
+        unit="sweep",
+        disable=not progress,
+    ):
         d = np.load(file, allow_pickle=True).item()
         f = np.array(d["f (Hz)"])
         mask = f <= fcut

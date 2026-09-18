@@ -27,7 +27,7 @@ Analysis and theoretical modeling of the Kosterlitz-Thouless (KT) superfluid tra
 In two-dimensional superfluids, true long-range order is destroyed by thermal fluctuations, but quasi-long-range order is established below the Kosterlitz-Thouless transition temperature $T_{\text{KT}}$ through the pairing of topological point vortices with opposite circulation.
 
 Key physical aspects investigated in this codebase:
-- **Acoustic Helmholtz/Third-Sound Resonances**: Direct and cross acoustic resonance modes of confined liquid helium measured via dual lock-in amplifiers.
+- **Acoustic Helmholtz/Fourth-Sound Resonances**: Direct and cross acoustic resonance modes of confined liquid helium measured via dual lock-in amplifiers.
 - **Universal Jump of Superfluid Density**: At $T_{\text{KT}}$, the superfluid areal density undergoes a discontinuous Nelson-Kosterlitz jump:
   $$\frac{\rho_s(T_{\text{KT}}^-)}{T_{\text{KT}}} = \frac{2}{\pi} \left(\frac{k_B m_4^2}{\hbar^2}\right)$$
 - **Dynamic Vortex Dissipation (AHNS Theory)**: Above $T_{\text{KT}}$, vortex pairs unbind into free vortices, generating an acoustic dissipation peak characterized by the Ambegaokar-Halperin-Nelson-Siggia (AHNS) dynamic scaling theory.
@@ -103,13 +103,14 @@ kt-analysis/
 ### 2. Resonance Fitting & Calibrations (`fitting.py`)
 - **Module**: `src/kt_analysis/fitting.py`
 - **Purpose**: Performs nonlinear peak fitting of acoustic resonance curves and converts between thermometer resistance and temperature.
-- **Key Functions**:
+- **Key Classes & Functions**:
+  - `FitResult`: Structured results dataclass containing fitted resonance frequencies (`f01_dir`, `f02_dir`, `f01_cr`, `f02_cr`), quality factors (`Q1_dir`, `Q2_dir`, `Q1_cr`, `Q2_cr`), temperatures (`T`), and pressures (`P`). Supports slicing (`res[:10]`), concatenation (`FitResult.concat([...])`), serialization (`res.save(...)` / `res.to_dict()`), file loading (`FitResult.load(...)`), and legacy tuple unpacking.
   - `TtoR(T)` and `RtoT(R)`: Polynomial log-scale calibrations for saturated vapor pressure (SVP) calibrated resistance thermometers.
   - `lorentzFit_nobg(f, f0, A, gamma, phi)`: Complex Lorentzian resonance function:
     $$z(f) = \frac{f_0 A \gamma}{f_0^2 - f^2 + i f \gamma} e^{i\phi}$$
-  - `double_lorentzFit_bg(...)`: Simultaneous fit of two coupled Lorentzian modes (direct and cross responses) with a 4th-order polynomial complex background.
+  - `double_lorentzFit_bg(...)`: Simultaneous fit of two coupled Lorentzian modes (direct and cross responses) with a 2nd-order polynomial complex background.
   - `single_lorentzFit_bg(...)`: Single-mode Lorentzian fit with background.
-  - `process(folder, bot, top, ...)`: Batch-loads individual raw sweep `.npy` files from a measurement directory, performs $N$-sweep averaging, fits direct/cross resonances using `lmfit.Model`, and tracks resonance frequencies ($f_0$) and quality factors ($Q = f_0 / \gamma$).
+  - `process(folder, bot, top, ...)`: Batch-loads individual raw sweep `.npy` files from a measurement directory, performs $N$-sweep averaging, fits direct/cross resonances using `lmfit.Model`, displays a live progress bar, and returns a `FitResult`.
 
 ---
 
