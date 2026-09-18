@@ -1,13 +1,14 @@
-"""Unit tests for heatmap generation and resonance frequency overlay."""
+"""Unit tests for heatmap generation and resonance frequency overlay across channels."""
 
 import unittest
 from pathlib import Path
-import numpy as np
+
 import matplotlib.pyplot as plt
+import numpy as np
 
 from kt_analysis.config import get_figure_path, get_processed_data_path
 from kt_analysis.fitting import FitResult
-from kt_analysis.heatmap import generate_heatmap
+from kt_analysis.heatmap import generate_all_heatmaps, generate_heatmap, normalize_channel
 
 
 class TestHeatmap(unittest.TestCase):
@@ -24,6 +25,17 @@ class TestHeatmap(unittest.TestCase):
             Q1_cr=np.array([500.0, 300.0, 100.0, 10.0]),
             Q2_cr=np.array([600.0, 350.0, 120.0, 15.0]),
         )
+
+    def test_normalize_channel(self):
+        """Test channel identifier normalization."""
+        self.assertEqual(normalize_channel("10nm"), "10nm")
+        self.assertEqual(normalize_channel("10"), "10nm")
+        self.assertEqual(normalize_channel(folder="10nm_cooldown"), "10nm")
+        self.assertEqual(normalize_channel("15nm"), "15nm")
+        self.assertEqual(normalize_channel(folder="15nm_cooldown"), "15nm")
+        self.assertEqual(normalize_channel("20nm"), "20nm")
+        self.assertEqual(normalize_channel("20"), "20nm")
+        self.assertEqual(normalize_channel(folder="20nm_cooldown"), "20nm")
 
     def test_generate_heatmap_with_mock_fit(self):
         """Test heatmap generation with explicitly passed mock FitResult."""
@@ -68,7 +80,42 @@ class TestHeatmap(unittest.TestCase):
         self.assertIsInstance(fig, plt.Figure)
         plt.close(fig)
 
+    def test_generate_heatmap_10nm(self):
+        """Test heatmap generation for 10 nm channel."""
+        fig = generate_heatmap(
+            channel="10nm",
+            overlay_fits=True,
+            save_fig=False,
+            show_plots=False,
+            progress=False,
+        )
+        self.assertIsInstance(fig, plt.Figure)
+        plt.close(fig)
+
+    def test_generate_heatmap_20nm(self):
+        """Test heatmap generation for 20 nm channel."""
+        fig = generate_heatmap(
+            channel="20nm",
+            overlay_fits=True,
+            save_fig=False,
+            show_plots=False,
+            progress=False,
+        )
+        self.assertIsInstance(fig, plt.Figure)
+        plt.close(fig)
+
+    def test_generate_all_heatmaps(self):
+        """Test generate_all_heatmaps convenience function."""
+        figs = generate_all_heatmaps(
+            channels=["10nm"],
+            save_fig=False,
+            show_plots=False,
+            progress=False,
+        )
+        self.assertIn("10nm", figs)
+        self.assertIsInstance(figs["10nm"], plt.Figure)
+        plt.close(figs["10nm"])
+
 
 if __name__ == "__main__":
     unittest.main()
-
