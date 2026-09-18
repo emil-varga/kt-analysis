@@ -2,6 +2,8 @@
 kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid helium-4.
 """
 
+from typing import TYPE_CHECKING
+
 from kt_analysis import config, fitting, rg_model
 from kt_analysis.fitting import (
     FitResult,
@@ -11,6 +13,9 @@ from kt_analysis.fitting import (
     process,
     process_confinement,
 )
+
+if TYPE_CHECKING:
+    from kt_analysis.heatmap import generate_all_heatmaps, generate_heatmap, load_heatmap_data
 
 __version__ = "0.1.0"
 __all__ = [
@@ -23,7 +28,18 @@ __all__ = [
     "process_confinement",
     "discover_and_sort_sweeps",
     "evaluate_mode_selection",
+    "generate_heatmap",
+    "generate_all_heatmaps",
+    "load_heatmap_data",
 ]
+
+
+def __getattr__(name: str):
+    if name in ("generate_heatmap", "generate_all_heatmaps", "load_heatmap_data"):
+        import kt_analysis.heatmap as hm
+
+        return getattr(hm, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main() -> None:

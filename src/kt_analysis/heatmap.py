@@ -4,7 +4,8 @@ Heatmap generation for nanochannel acoustic response sweeps.
 Constructs 2D frequency-temperature response amplitude color meshes
 for direct and cross acoustic modes across the lambda transition
 for 10 nm, 15 nm, and 20 nm confinements, with optional overlay
-of fitted resonance frequencies.
+of fitted resonance frequencies. Saves both publication-ready figures
+and processed 2D heatmap datasets in .npy format.
 """
 
 import argparse
@@ -15,8 +16,8 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 import matplotlib
 
-if os.environ.get("DISPLAY") is None:
-    matplotlib.use("Agg")
+# if os.environ.get("DISPLAY") is None:
+#     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -31,7 +32,7 @@ except ImportError:
 from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
 from kt_analysis.fitting import FitResult, RtoT, discover_and_sort_sweeps
 
-CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
+CHANNEL_CONFIGS: Dict[str, Dict[str, Any]] = {
     "10nm": {
         "folder": "10nm_cooldown",
         "default_fit": "10nm_meas31_cool.npy",
@@ -50,6 +51,7 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "f1_tmax": 2.164,
         "f0_min_f": 40.0,
         "output_filename": "heatmap_10nm.png",
+        "data_filename": "heatmap_10nm.npy",
     },
     "15nm": {
         "folder": "15nm_cooldown",
@@ -69,6 +71,7 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "f1_tmax": 2.1666,
         "f0_min_f": None,
         "output_filename": "heatmap_15nm.png",
+        "data_filename": "heatmap_15nm.npy",
     },
     "20nm": {
         "folder": "20nm_cooldown",
@@ -88,13 +91,14 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "f1_tmax": 2.1745,
         "f0_min_f": None,
         "output_filename": "heatmap_20nm.png",
+        "data_filename": "heatmap_20nm.npy",
     },
 }
 
 
 def normalize_channel(
-    channel: str | None = None,
-    folder: str | Path | None = None,
+    channel: Optional[str] = None,
+    folder: Optional[Union[str, Path]] = None,
 ) -> str:
     """
     Normalize channel or folder identifier to one of '10nm', '15nm', '20nm'.
@@ -130,14 +134,48 @@ def normalize_channel(
     return "15nm"
 
 
+def load_heatmap_data(
+    channel: str = "15nm",
+    filename: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Load precomputed 2D response heatmap dataset in .npy format.
+
+    Parameters
+    ----------
+    channel : str, default '15nm'
+        Channel identifier ('10nm', '15nm', '20nm').
+    filename : str, optional
+        Custom filename in data/processed/. If None, uses default for channel.
+
+    Returns
+    -------
+    dict
+        Dictionary containing temperature ('T'), frequency ('f'), direct ('direct'),
+        and cross ('cross') response matrices and pressure ('P').
+    """
+    channel_key = normalize_channel(channel)
+    cfg = CHANNEL_CONFIGS[channel_key]
+    target_name = filename if filename is not None else cfg["data_filename"]
+    path = get_processed_data_path(target_name)
+    if not path.exists():
+        # If cache does not exist, compute and save it
+        print(f"Processed heatmap file {path} not found. Generating...")
+        generate_heatmap(channel=channel_key, save_data=True, save_fig=False, progress=False)
+    return np.load(path, allow_pickle=True).item()
+
+
 def generate_heatmap(
-    folder: str | Path | None = None,
-    channel: str | None = None,
-    fit_data: FitResult | dict | str | Path | None = None,
+    folder: Optional[Union[str, Path]] = None,
+    channel: Optional[str] = None,
+    fit_data: Optional[Union[FitResult, dict, str, Path]] = None,
     overlay_fits: bool = True,
     save_fig: bool = True,
     show_plots: bool = False,
-    output_filename: str | None = None,
+    output_filename: Optional[str] = None,
+    save_data: bool = True,
+    data_filename: Optional[str] = None,
+    use_cached_data: bool = False,
     progress: bool = True,
     color_f0: str = "cyan",
     color_f1: str = "red",
@@ -147,14 +185,15 @@ def generate_heatmap(
     recalT: bool = True,
     subtract_baseline: bool = True,
     baseline_percentile: float = 10.0,
-    vmax_direct: float | None = None,
-    vmax_cross: float | None = None,
+    vmax_direct: Optional[float] = None,
+    vmax_cross: Optional[float] = None,
 ) -> plt.Figure:
     """
     Generate 2D acoustic response frequency vs temperature heatmaps with optional fitted frequencies overlay.
 
     Supports 10 nm, 15 nm, and 20 nm nanochannel confinements. Automatically harmonizes
-    differing sweep frequency grids and removes DC baseline offsets across measurement runs.
+    differing sweep frequency grids, removes DC baseline offsets across measurement runs,
+    and optionally saves processed 2D mesh matrices to .npy format.
 
     Parameters
     ----------
@@ -173,6 +212,12 @@ def generate_heatmap(
         Whether to call plt.show().
     output_filename : str, optional
         Filename to save within the figures directory. Defaults to 'heatmap_<channel>.png'.
+    save_data : bool, default True
+        Whether to save processed 2D frequency-temperature response arrays to data/processed/<data_filename>.npy.
+    data_filename : str, optional
+        Filename for saving processed heatmap data in data/processed/. Defaults to 'heatmap_<channel>.npy'.
+    use_cached_data : bool, default False
+        If True and cached .npy file exists, loads data directly from disk instead of reprocessing sweeps.
     progress : bool, default True
         Whether to display a progress bar when processing raw sweeps.
     color_f0 : str, default "cyan"
@@ -207,13 +252,155 @@ def generate_heatmap(
     channel_key = normalize_channel(channel, folder)
     cfg = CHANNEL_CONFIGS[channel_key]
 
-    target = cfg["folder"] if folder is None else folder
-    files, _ = discover_and_sort_sweeps(target, recalT=recalT, ascending=True)
-    if not files:
-        raise FileNotFoundError(f"No .npy sweep files found for target '{target}'")
+    target_data_filename = data_filename if data_filename is not None else cfg["data_filename"]
+    data_path = get_processed_data_path(target_data_filename)
+
+    loaded_from_cache = False
+    if use_cached_data and data_path.exists():
+        cached_dict = np.load(data_path, allow_pickle=True).item()
+        Ts = np.asarray(cached_dict["T"])
+        f_common = np.asarray(cached_dict["f"])
+        xdir_rs = np.asarray(cached_dict["direct"])
+        xcr_rs = np.asarray(cached_dict["cross"])
+        Ps = np.asarray(cached_dict.get("P", np.zeros_like(Ts)))
+        loaded_from_cache = True
+
+    if not loaded_from_cache:
+        target = cfg["folder"] if folder is None else folder
+        files, _ = discover_and_sort_sweeps(target, recalT=recalT, ascending=True)
+        if not files:
+            raise FileNotFoundError(f"No .npy sweep files found for target '{target}'")
+
+        # Construct unified common frequency grid
+        sample_d = np.load(files[0], allow_pickle=True).item()
+        f_sample = np.array(sample_d["f (Hz)"])
+        df = float(f_sample[1] - f_sample[0])
+        f_start = float(cfg["fmin"]) if cfg.get("fmin") is not None else float(f_sample[0])
+        f_end = float(cfg["fcut"])
+
+        # Check sweep boundaries across representative files
+        for sample_file in [files[0], files[len(files) // 4], files[len(files) // 2], files[3 * len(files) // 4], files[-1]]:
+            f_check = np.load(sample_file, allow_pickle=True).item()["f (Hz)"]
+            f_end = min(f_end, float(f_check[-1]))
+
+        f_common = np.arange(f_start, f_end + 1e-6, df)
+
+        # Accumulate and average sweeps
+        N_default = int(cfg["N"])
+        adaptive_N = bool(cfg.get("adaptive_N", False))
+
+        Ts = []
+        Ps = []
+        xdir_rs = []
+        xcr_rs = []
+
+        count = 0
+        ydir_xs = np.zeros_like(f_common)
+        ydir_ys = np.zeros_like(f_common)
+        xcross_xs = np.zeros_like(f_common)
+        xcross_ys = np.zeros_like(f_common)
+        Tss = 0.0
+        Pss = 0.0
+
+        for file in tqdm(
+            files,
+            desc=f"Generating {channel_key} heatmap",
+            unit="sweep",
+            disable=not progress,
+        ):
+            d = np.load(file, allow_pickle=True).item()
+            R = d.get("TTRG_B (ohm)", 0.0)
+            T = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
+            P = d.get("pressure (Torr)", 0.0)
+
+            f_raw = np.array(d["f (Hz)"])
+            if len(f_raw) == len(f_common) and np.isclose(f_raw[-1], f_common[-1]):
+                yd_x = np.array(d["ydir_x (V)"])
+                yd_y = np.array(d["ydir_y (V)"])
+                xc_x = np.array(d["xcross_x (V)"])
+                xc_y = np.array(d["ycross_x (V)"])
+            else:
+                yd_x = np.interp(f_common, f_raw, np.array(d["ydir_x (V)"]))
+                yd_y = np.interp(f_common, f_raw, np.array(d["ydir_y (V)"]))
+                xc_x = np.interp(f_common, f_raw, np.array(d["xcross_x (V)"]))
+                xc_y = np.interp(f_common, f_raw, np.array(d["ycross_x (V)"]))
+
+            ydir_xs += yd_x
+            ydir_ys += yd_y
+            xcross_xs += xc_x
+            xcross_ys += xc_y
+            Tss += T
+            Pss += P
+            count += 1
+
+            N_target = 5 if (adaptive_N and T <= 2.0) else N_default
+            if count >= N_target:
+                yd_r = np.abs(ydir_xs / count + 1j * ydir_ys / count)
+                xc_r = np.abs(xcross_xs / count + 1j * xcross_ys / count)
+
+                if subtract_baseline:
+                    yd_r = np.clip(yd_r - np.percentile(yd_r, baseline_percentile), 0, None)
+                    xc_r = np.clip(xc_r - np.percentile(xc_r, baseline_percentile), 0, None)
+
+                Ts.append(Tss / count)
+                Ps.append(Pss / count)
+                xdir_rs.append(yd_r)
+                xcr_rs.append(xc_r)
+
+                ydir_xs = np.zeros_like(f_common)
+                ydir_ys = np.zeros_like(f_common)
+                xcross_xs = np.zeros_like(f_common)
+                xcross_ys = np.zeros_like(f_common)
+                Tss = 0.0
+                Pss = 0.0
+                count = 0
+
+        if count > 0:
+            yd_r = np.abs(ydir_xs / count + 1j * ydir_ys / count)
+            xc_r = np.abs(xcross_xs / count + 1j * xcross_ys / count)
+            if subtract_baseline:
+                yd_r = np.clip(yd_r - np.percentile(yd_r, baseline_percentile), 0, None)
+                xc_r = np.clip(xc_r - np.percentile(xc_r, baseline_percentile), 0, None)
+            Ts.append(Tss / count)
+            Ps.append(Pss / count)
+            xdir_rs.append(yd_r)
+            xcr_rs.append(xc_r)
+
+        xdir_rs = np.array(xdir_rs)
+        xcr_rs = np.array(xcr_rs)
+
+        Tsarg = np.argsort(Ts)
+        Ts = np.sort(Ts)
+        xdir_rs = xdir_rs[Tsarg]
+        xcr_rs = xcr_rs[Tsarg]
+
+        # Save processed heatmap data in .npy format
+        if save_data:
+            heatmap_data = {
+                "T (K)": Ts,
+                "P (Torr)": Ps,
+                "f (Hz)": f_common,
+                "direct (V)": xdir_rs,
+                "cross (V)": xcr_rs,
+                "T": Ts,
+                "P": Ps,
+                "f": f_common,
+                "direct": xdir_rs,
+                "cross": xcr_rs,
+                "channel": channel_key,
+                "baseline_subtracted": subtract_baseline,
+            }
+            np.save(data_path, heatmap_data)
+            print(f"Saved processed heatmap data to: {data_path}")
+
+            # If saving 15nm default, also save to heatmap.npy for backward compatibility
+            if channel_key == "15nm" and target_data_filename != "heatmap.npy" and data_filename is None:
+                compat_data_path = get_processed_data_path("heatmap.npy")
+                np.save(compat_data_path, heatmap_data)
+                print(f"Saved backward-compatible heatmap data to: {compat_data_path}")
 
     # Load fitted resonance frequencies if overlay is requested
-    fit_res: FitResult | None = None
+    fit_res: Optional[FitResult] = None
     if overlay_fits:
         if fit_data is not None:
             if isinstance(fit_data, FitResult):
@@ -237,109 +424,6 @@ def generate_heatmap(
                 except Exception as exc:
                     print(f"Warning: Could not compute or load default fit data: {exc}")
                     fit_res = None
-
-    # Construct unified common frequency grid
-    sample_d = np.load(files[0], allow_pickle=True).item()
-    f_sample = np.array(sample_d["f (Hz)"])
-    df = float(f_sample[1] - f_sample[0])
-    f_start = float(cfg["fmin"]) if cfg.get("fmin") is not None else float(f_sample[0])
-    f_end = float(cfg["fcut"])
-
-    # Check sweep boundaries across representative files
-    for sample_file in [files[0], files[len(files) // 4], files[len(files) // 2], files[3 * len(files) // 4], files[-1]]:
-        f_check = np.load(sample_file, allow_pickle=True).item()["f (Hz)"]
-        f_end = min(f_end, float(f_check[-1]))
-
-    f_common = np.arange(f_start, f_end + 1e-6, df)
-
-    # Accumulate and average sweeps
-    N_default = int(cfg["N"])
-    adaptive_N = bool(cfg.get("adaptive_N", False))
-
-    Ts = []
-    Ps = []
-    xdir_rs = []
-    xcr_rs = []
-
-    count = 0
-    ydir_xs = np.zeros_like(f_common)
-    ydir_ys = np.zeros_like(f_common)
-    xcross_xs = np.zeros_like(f_common)
-    xcross_ys = np.zeros_like(f_common)
-    Tss = 0.0
-    Pss = 0.0
-
-    for file in tqdm(
-        files,
-        desc=f"Generating {channel_key} heatmap",
-        unit="sweep",
-        disable=not progress,
-    ):
-        d = np.load(file, allow_pickle=True).item()
-        R = d.get("TTRG_B (ohm)", 0.0)
-        T = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
-        P = d.get("pressure (Torr)", 0.0)
-
-        f_raw = np.array(d["f (Hz)"])
-        if len(f_raw) == len(f_common) and np.isclose(f_raw[-1], f_common[-1]):
-            yd_x = np.array(d["ydir_x (V)"])
-            yd_y = np.array(d["ydir_y (V)"])
-            xc_x = np.array(d["xcross_x (V)"])
-            xc_y = np.array(d["xcross_y (V)"])
-        else:
-            yd_x = np.interp(f_common, f_raw, np.array(d["ydir_x (V)"]))
-            yd_y = np.interp(f_common, f_raw, np.array(d["ydir_y (V)"]))
-            xc_x = np.interp(f_common, f_raw, np.array(d["xcross_x (V)"]))
-            xc_y = np.interp(f_common, f_raw, np.array(d["xcross_y (V)"]))
-
-        ydir_xs += yd_x
-        ydir_ys += yd_y
-        xcross_xs += xc_x
-        xcross_ys += xc_y
-        Tss += T
-        Pss += P
-        count += 1
-
-        N_target = 5 if (adaptive_N and T <= 2.0) else N_default
-        if count >= N_target:
-            yd_r = np.abs(ydir_xs / count + 1j * ydir_ys / count)
-            xc_r = np.abs(xcross_xs / count + 1j * xcross_ys / count)
-
-            if subtract_baseline:
-                yd_r = np.clip(yd_r - np.percentile(yd_r, baseline_percentile), 0, None)
-                xc_r = np.clip(xc_r - np.percentile(xc_r, baseline_percentile), 0, None)
-
-            Ts.append(Tss / count)
-            Ps.append(Pss / count)
-            xdir_rs.append(yd_r)
-            xcr_rs.append(xc_r)
-
-            ydir_xs = np.zeros_like(f_common)
-            ydir_ys = np.zeros_like(f_common)
-            xcross_xs = np.zeros_like(f_common)
-            xcross_ys = np.zeros_like(f_common)
-            Tss = 0.0
-            Pss = 0.0
-            count = 0
-
-    if count > 0:
-        yd_r = np.abs(ydir_xs / count + 1j * ydir_ys / count)
-        xc_r = np.abs(xcross_xs / count + 1j * xcross_ys / count)
-        if subtract_baseline:
-            yd_r = np.clip(yd_r - np.percentile(yd_r, baseline_percentile), 0, None)
-            xc_r = np.clip(xc_r - np.percentile(xc_r, baseline_percentile), 0, None)
-        Ts.append(Tss / count)
-        Ps.append(Pss / count)
-        xdir_rs.append(yd_r)
-        xcr_rs.append(xc_r)
-
-    xdir_rs = np.array(xdir_rs)
-    xcr_rs = np.array(xcr_rs)
-
-    Tsarg = np.argsort(Ts)
-    Ts = np.sort(Ts)
-    xdir_rs = xdir_rs[Tsarg]
-    xcr_rs = xcr_rs[Tsarg]
 
     X, Y = np.meshgrid(Ts, f_common)
 
@@ -496,9 +580,11 @@ def generate_heatmap(
 def generate_all_heatmaps(
     channels: Sequence[str] = ("10nm", "15nm", "20nm"),
     save_fig: bool = True,
+    save_data: bool = True,
     show_plots: bool = False,
     progress: bool = True,
     subtract_baseline: bool = True,
+    use_cached_data: bool = False,
 ) -> Dict[str, plt.Figure]:
     """
     Generate response heatmaps with fitted frequency overlays for all specified channels.
@@ -509,12 +595,16 @@ def generate_all_heatmaps(
         Channels to generate heatmaps for.
     save_fig : bool, default True
         Whether to save figures to the standard figures directory.
+    save_data : bool, default True
+        Whether to save processed 2D heatmap data matrices to data/processed/.
     show_plots : bool, default False
         Whether to display figures interactively.
     progress : bool, default True
         Whether to show progress bar during processing.
     subtract_baseline : bool, default True
         Whether to subtract 10th percentile background baseline per sweep.
+    use_cached_data : bool, default False
+        Whether to use cached .npy data if available.
 
     Returns
     -------
@@ -523,15 +613,17 @@ def generate_all_heatmaps(
     """
     figures = {}
     for ch in channels:
-        print("\n==========================================")
+        print(f"\n==========================================")
         print(f"  Generating Heatmap for Channel: {ch}")
-        print("==========================================")
+        print(f"==========================================")
         fig = generate_heatmap(
             channel=ch,
             save_fig=save_fig,
+            save_data=save_data,
             show_plots=show_plots,
             progress=progress,
             subtract_baseline=subtract_baseline,
+            use_cached_data=use_cached_data,
         )
         figures[ch] = fig
     return figures
@@ -557,18 +649,32 @@ if __name__ == "__main__":
         action="store_true",
         help="Disable per-sweep baseline subtraction",
     )
+    parser.add_argument(
+        "--no-save-data",
+        action="store_true",
+        help="Do not save processed heatmap data in .npy format",
+    )
+    parser.add_argument(
+        "--cached",
+        action="store_true",
+        help="Use preprocessed .npy heatmap data if available",
+    )
     args = parser.parse_args()
 
     if args.channel == "all":
         generate_all_heatmaps(
             save_fig=True,
+            save_data=not args.no_save_data,
             show_plots=args.show,
             subtract_baseline=not args.no_baseline_sub,
+            use_cached_data=args.cached,
         )
     else:
         generate_heatmap(
             channel=args.channel,
             save_fig=True,
+            save_data=not args.no_save_data,
             show_plots=args.show,
             subtract_baseline=not args.no_baseline_sub,
+            use_cached_data=args.cached,
         )

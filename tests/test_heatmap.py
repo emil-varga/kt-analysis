@@ -1,4 +1,4 @@
-"""Unit tests for heatmap generation and resonance frequency overlay across channels."""
+"""Unit tests for heatmap generation, caching, and resonance frequency overlay across channels."""
 
 import unittest
 from pathlib import Path
@@ -8,7 +8,12 @@ import numpy as np
 
 from kt_analysis.config import get_figure_path, get_processed_data_path
 from kt_analysis.fitting import FitResult
-from kt_analysis.heatmap import generate_all_heatmaps, generate_heatmap, normalize_channel
+from kt_analysis.heatmap import (
+    generate_all_heatmaps,
+    generate_heatmap,
+    load_heatmap_data,
+    normalize_channel,
+)
 
 
 class TestHeatmap(unittest.TestCase):
@@ -50,6 +55,7 @@ class TestHeatmap(unittest.TestCase):
             save_fig=True,
             show_plots=False,
             output_filename=test_out,
+            save_data=False,
             progress=False,
         )
         self.assertIsInstance(fig, plt.Figure)
@@ -62,6 +68,7 @@ class TestHeatmap(unittest.TestCase):
         fig = generate_heatmap(
             overlay_fits=False,
             save_fig=False,
+            save_data=False,
             show_plots=False,
             progress=False,
         )
@@ -74,6 +81,7 @@ class TestHeatmap(unittest.TestCase):
             fit_data=self.mock_fit.to_dict(),
             overlay_fits=True,
             save_fig=False,
+            save_data=False,
             show_plots=False,
             progress=False,
         )
@@ -86,6 +94,7 @@ class TestHeatmap(unittest.TestCase):
             channel="10nm",
             overlay_fits=True,
             save_fig=False,
+            save_data=False,
             show_plots=False,
             progress=False,
         )
@@ -98,6 +107,33 @@ class TestHeatmap(unittest.TestCase):
             channel="20nm",
             overlay_fits=True,
             save_fig=False,
+            save_data=False,
+            show_plots=False,
+            progress=False,
+        )
+        self.assertIsInstance(fig, plt.Figure)
+        plt.close(fig)
+
+    def test_load_heatmap_data(self):
+        """Test loading processed .npy heatmap datasets."""
+        for ch in ["10nm", "15nm", "20nm"]:
+            data = load_heatmap_data(ch)
+            self.assertIsInstance(data, dict)
+            self.assertIn("T", data)
+            self.assertIn("f", data)
+            self.assertIn("direct", data)
+            self.assertIn("cross", data)
+            self.assertEqual(len(data["T"]), data["direct"].shape[0])
+            self.assertEqual(len(data["f"]), data["direct"].shape[1])
+
+    def test_generate_heatmap_cached(self):
+        """Test generating heatmap using cached .npy data."""
+        fig = generate_heatmap(
+            channel="15nm",
+            use_cached_data=True,
+            overlay_fits=True,
+            save_fig=False,
+            save_data=False,
             show_plots=False,
             progress=False,
         )
@@ -109,8 +145,10 @@ class TestHeatmap(unittest.TestCase):
         figs = generate_all_heatmaps(
             channels=["10nm"],
             save_fig=False,
+            save_data=False,
             show_plots=False,
             progress=False,
+            use_cached_data=True,
         )
         self.assertIn("10nm", figs)
         self.assertIsInstance(figs["10nm"], plt.Figure)
