@@ -7,17 +7,16 @@ and optionally saves the result to data/processed/20nm_meas782_cool.npy.
 """
 
 import os
-from pathlib import Path
 import sys
+
 import matplotlib
 
 if os.environ.get("DISPLAY") is None and "ipykernel" not in sys.modules:
     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 
-from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
-from kt_analysis.fitting import FitResult, process, process_confinement
+from kt_analysis.config import get_processed_data_path
+from kt_analysis.fitting import process_confinement
 
 
 def run_20nm_analysis(save: bool = False, show_plots: bool = False):

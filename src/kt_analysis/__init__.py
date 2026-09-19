@@ -10,7 +10,6 @@ from kt_analysis.fitting import (
     FitResults,
     discover_and_sort_sweeps,
     evaluate_mode_selection,
-    process,
     process_confinement,
 )
 from kt_analysis.superfluid_density import (
@@ -47,7 +46,6 @@ __all__ = [
     "generate_heatmap",
     "kt_plots",
     "load_heatmap_data",
-    "process",
     "process_channel_density",
     "process_confinement",
     "rg_model",

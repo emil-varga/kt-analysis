@@ -109,8 +109,7 @@ kt-analysis/
   - `lorentzFit_nobg(f, f0, A, gamma, phi)`: Complex Lorentzian resonance function:
     $$z(f) = \frac{f_0 A \gamma}{f_0^2 - f^2 + i f \gamma} e^{i\phi}$$
   - `double_lorentzFit_bg(...)`: Simultaneous fit of two coupled Lorentzian modes (direct and cross responses) with a 2nd-order polynomial complex background.
-  - `single_lorentzFit_bg(...)`: Single-mode Lorentzian fit with background.
-  - `process(folder, bot, top, ...)`: Batch-loads individual raw sweep `.npy` files from a measurement directory, performs $N$-sweep averaging, fits direct/cross resonances using `lmfit.Model`, displays a live progress bar, and returns a `FitResult`.
+  - `process_confinement(confinement, ...)`: Batch-loads raw sweep `.npy` files from measurement directories, performs $N$-sweep averaging, fits direct/cross resonances using adaptive mode selection, displays a live progress bar, and returns a `FitResult`.
 
 ---
 

@@ -481,6 +481,7 @@ class ModeDensityResult:
     rhosb: np.ndarray
     rhosc: np.ndarray
     drhos: np.ndarray
+    T_cutoff: float | None = None
     gap: float | None = None
     fit_res0: Any | None = None
     fit_res1: Any | None = None
@@ -527,7 +528,7 @@ def process_channel_density(
     f02_0_dir: float | None = None,
     f01_0_cr: float | None = None,
     f02_0_cr: float | None = None,
-    tail_cut_Tc: int = 0,
+    tail_cut_Tc: int | None = None,
 ) -> ChannelDensityResult:
     """
     Process raw resonance fit data to compute superfluid densities for both direct and cross modes.
@@ -643,6 +644,17 @@ def process_channel_density(
     else:
         raise ValueError(f"Unknown zero_k_method: {zero_k_method}")
 
+    if tail_cut_Tc is None:
+        tail_cut_Tc = 10 if "15nm" in channel else 0
+
+    # Mode existence cutoffs (above T_cutoff, the confined Helmholtz mode ceases to exist)
+    channel_cutoffs = {
+        "10nm": (2.1613, 2.1633),
+        "15nm": (2.1667, 2.1670),
+        "20nm": (2.1711, 2.1732),
+    }
+    t_cut_d, t_cut_c = channel_cutoffs.get(channel, (None, None))
+
     # Compute densities
     ref = ReferenceThermodynamics.get_instance()
     rho_T = ref.total_density(T)
@@ -660,6 +672,7 @@ def process_channel_density(
         rhosb=rhosb_d,
         rhosc=rhosc_d,
         drhos=drhos_d,
+        T_cutoff=t_cut_d,
         gap=gap_d,
         fit_res0=res0d,
         fit_res1=res1d,
@@ -672,6 +685,7 @@ def process_channel_density(
         rhosb=rhosb_c,
         rhosc=rhosc_c,
         drhos=drhos_c,
+        T_cutoff=t_cut_c,
         gap=gap_c,
         fit_res0=res0c,
         fit_res1=res1c,
