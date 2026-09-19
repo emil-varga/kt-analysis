@@ -19,10 +19,19 @@ from kt_analysis.superfluid_density import (
     process_channel_density,
 )
 from kt_analysis.ahns import (
+    AHNSFitResult,
+    DielectricResult,
     TKT_cal,
     ahns_2,
+    calculate_dielectric_constant,
+    fit_ahns,
     rhon_ch,
+    run_ahns_fits,
     subtract_background_dissipation,
+)
+from kt_analysis.kt_plots import (
+    plot_dielectric_constant,
+    plot_dielectric_summary,
 )
 
 if TYPE_CHECKING:
@@ -30,26 +39,33 @@ if TYPE_CHECKING:
 
 __version__ = "0.1.0"
 __all__ = [
+    "AHNSFitResult",
     "ChannelDensityResult",
+    "DielectricResult",
     "FitResult",
     "FitResults",
     "ModeDensityResult",
     "TKT_cal",
     "ahns",
     "ahns_2",
+    "calculate_dielectric_constant",
     "calculate_superfluid_density",
     "config",
     "discover_and_sort_sweeps",
     "evaluate_mode_selection",
+    "fit_ahns",
     "fitting",
     "generate_all_heatmaps",
     "generate_heatmap",
     "kt_plots",
     "load_heatmap_data",
+    "plot_dielectric_constant",
+    "plot_dielectric_summary",
     "process_channel_density",
     "process_confinement",
     "rg_model",
     "rhon_ch",
+    "run_ahns_fits",
     "subtract_background_dissipation",
     "superfluid_density",
 ]

@@ -311,7 +311,7 @@ def plot_dielectric_constant(
 
 
 def plot_dielectric_summary(
-    results: Dict[str, DielectricResult],
+    results: Optional[Dict[str, DielectricResult]] = None,
     fits: Optional[Dict[str, AHNSFitResult]] = None,
     save_fig: bool = False,
     show_fig: bool = False,
@@ -320,6 +320,9 @@ def plot_dielectric_summary(
     """
     Summary plot comparing real and imaginary parts of dielectric constant across all channels.
     """
+    if results is None:
+        results = {ch: calculate_dielectric_constant(ch) for ch in ("10nm", "15nm", "20nm")}
+
     fig, axes = plt.subplots(1, 2, figsize=(6.0, 2.7), constrained_layout=True)
     colors = {"10nm": "tab:blue", "15nm": "tab:orange", "20nm": "tab:green"}
     labels = {"10nm": "10 nm", "15nm": "15 nm", "20nm": "20 nm"}
@@ -366,5 +369,6 @@ def plot_dielectric_summary(
 
 
 if __name__ == "__main__":
-    run_diagnostics(save_figs=False, show_figs=False)
+    run_diagnostics(save_figs=True, show_figs=False)
+    plot_dielectric_summary()
 

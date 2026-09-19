@@ -15,7 +15,7 @@ Analysis and theoretical modeling of the Kosterlitz-Thouless (KT) superfluid tra
   - [4. Spectral Response Heatmaps (`heatmap.py`)](#4-spectral-response-heatmaps-heatmappy)
   - [5. Data Analysis & AHNS Dynamic Scaling (`kt_plots.py`)](#5-data-analysis--ahns-dynamic-scaling-kt_plotspy)
   - [6. Renormalization Group Theoretical Model (`rg_model.py`)](#6-renormalization-group-theoretical-model-rg_modelpy)
-  - [7. Interactive Notebooks (`notebooks/plots.ipynb`)](#7-interactive-notebooks-notebooksplotsipynb)
+  - [7. Interactive Notebooks (`notebooks/publication_plots.ipynb`)](#7-interactive-notebooks-notebookspublication_plotsipynb)
 - [Data Pipeline & Workflow](#data-pipeline--workflow)
 - [Directory Layout](#directory-layout)
 - [Installation & Quickstart](#installation--quickstart)
@@ -69,7 +69,7 @@ kt-analysis/
 │       └── compressibility.txt
 ├── figures/                    # Generated output publication figures (.pdf, .png)
 ├── notebooks/
-│   └── plots.ipynb             # Interactive Jupyter notebook for inspecting processed data
+│   └── publication_plots.ipynb # Interactive Jupyter notebook for publication analysis & figures
 ├── src/
 │   └── kt_analysis/            # Core Python package
 │       ├── __init__.py         # Package exports & CLI entry point
@@ -164,9 +164,9 @@ kt-analysis/
 
 ---
 
-### 7. Interactive Notebooks (`notebooks/plots.ipynb`)
-- **Notebook**: `notebooks/plots.ipynb`
-- **Purpose**: Interactive Jupyter notebook for inspecting the processed channel data dictionaries (`T_lambda (K)`, `T (K)`, `rhosb`, `rhosc`, `invQdiff`) with interactive `%matplotlib widget` plots.
+### 7. Interactive Notebooks (`notebooks/publication_plots.ipynb`)
+- **Notebook**: `notebooks/publication_plots.ipynb`
+- **Purpose**: Unified interactive Jupyter notebook providing the complete analysis workflow: 2D spectral heatmaps, channel superfluid densities ($\rho_{sb}$, $\rho_{sc}$), complex dielectric constant calculation and AHNS dynamic scaling fits, publication figures 2, 3, and 4, and equilibrium checks with interactive `%matplotlib widget` figures.
 
 ---
 
@@ -226,6 +226,6 @@ Outputs: `figures/heatmap.png`
 
 ### 5. Launch the Interactive Notebook
 ```bash
-uv run jupyter lab notebooks/plots.ipynb
+uv run jupyter lab notebooks/publication_plots.ipynb
 ```
 

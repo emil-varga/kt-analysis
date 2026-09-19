@@ -543,6 +543,14 @@ class ChannelDensityResult:
             "f02_0_cr": self.f02_0,
             "f01": self.f01,
             "f02": self.f02,
+            "f01 (Hz)": self.f01,
+            "f02 (Hz)": self.f02,
+            "f01_dir (Hz)": self.f01,
+            "f02_cr (Hz)": self.f02,
+            "Q1_dir": self.Q1_dir,
+            "Q2_dir": self.Q2_dir,
+            "Q1_cr": self.Q1_cr,
+            "Q2_cr": self.Q2_cr,
         }
 
 

@@ -11,10 +11,11 @@ Provides:
 
 from __future__ import annotations
 
+import pickle
 from dataclasses import dataclass
 from pathlib import Path
-import pickle
 from typing import Any, Dict, Optional, Tuple, Union
+
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import curve_fit, least_squares
@@ -37,7 +38,7 @@ M_STAR = 0.2 * M_HE4     # Roton effective mass (kg)
 K0_ROTON = 1.8e10        # Roton wavevector (m^-1)
 
 
-def rhon_ch(T: Union[float, np.ndarray], gap: float = 5.0) -> Union[float, np.ndarray]:
+def rhon_ch(T: float | np.ndarray, gap: float = 5.0) -> float | np.ndarray:
     """
     Compute 2D roton normal fluid density (kg / m^2) from roton excitation gap.
 
@@ -610,10 +611,22 @@ def calculate_dielectric_constant(
     else:
         # Compute dissipation subtraction from quality factors if available
         if "Q1_dir" in d and "Q2_cr" in d:
-            f01d = np.array(d.get("f01_dir (Hz)", d.get("f01 (Hz)")))
-            f02c = np.array(d.get("f02_cr (Hz)", d.get("f02 (Hz)")))
-            Q1d = np.array(d["Q1_dir"])
-            Q2c = np.array(d["Q2_cr"])
+            f01_raw = d.get("f01_dir (Hz)")
+            if f01_raw is None:
+                f01_raw = d.get("f01 (Hz)")
+            if f01_raw is None:
+                f01_raw = d.get("f01")
+
+            f02_raw = d.get("f02_cr (Hz)")
+            if f02_raw is None:
+                f02_raw = d.get("f02 (Hz)")
+            if f02_raw is None:
+                f02_raw = d.get("f02")
+
+            f01d = np.array(f01_raw, dtype=float)
+            f02c = np.array(f02_raw, dtype=float)
+            Q1d = np.array(d["Q1_dir"], dtype=float)
+            Q2c = np.array(d["Q2_cr"], dtype=float)
 
             default_cuts = {
                 "10nm": (2.15, 2.17),
