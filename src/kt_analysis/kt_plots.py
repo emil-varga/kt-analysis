@@ -40,35 +40,22 @@ def plot_frequency_extrapolation(
 ) -> plt.Figure:
     """
     Diagnostic plot of acoustic resonance frequencies vs temperature with low-T extrapolation fits.
-
-    Displays both Direct and Cross resonance modes with extrapolated T=0 limit frequencies.
     """
-    fig, axes = plt.subplots(2, 1, figsize=(5.14 / 2, 3.2), constrained_layout=True)
+    fig, ax = plt.subplots(1, 1, figsize=(5.14 / 2, 2.5), constrained_layout=True)
 
     T = result.T
-    d = result.direct
-    c = result.cross
+    f01_est = result.rhosb**0.5 * (result.f01_0 / np.sqrt(result.rhosb.max()))
+    f02_est = result.rhosc**0.5 * (result.f02_0 / np.sqrt(result.rhosc.max()))
 
-    # Direct mode
-    axes[0].plot(T, result.direct.rhosb ** 0.5 * (d.f01_0 / np.sqrt(result.direct.rhosb.max())), "o", ms=3, c="tab:blue", label="$f_0$")
-    axes[0].plot(T, result.direct.rhosc ** 0.5 * (d.f02_0 / np.sqrt(result.direct.rhosc.max())), "o", ms=3, c="tab:orange", label="$f_1$")
-    axes[0].axhline(d.f01_0, ls="--", c="tab:blue", alpha=0.5, lw=1)
-    axes[0].axhline(d.f02_0, ls="--", c="tab:orange", alpha=0.5, lw=1)
-    axes[0].set_title(f"{result.channel} Direct Mode", fontsize=8)
-    axes[0].set_ylabel("Frequency (Hz)", fontsize=7)
-    axes[0].legend(loc="lower left", framealpha=0, fontsize=7)
-    axes[0].tick_params(direction="in", top=True, right=True, labelsize=7)
-
-    # Cross mode
-    axes[1].plot(T, result.cross.rhosb ** 0.5 * (c.f01_0 / np.sqrt(result.cross.rhosb.max())), "o", ms=3, c="tab:blue", label="$f_0$")
-    axes[1].plot(T, result.cross.rhosc ** 0.5 * (c.f02_0 / np.sqrt(result.cross.rhosc.max())), "o", ms=3, c="tab:orange", label="$f_1$")
-    axes[1].axhline(c.f01_0, ls="--", c="tab:blue", alpha=0.5, lw=1)
-    axes[1].axhline(c.f02_0, ls="--", c="tab:orange", alpha=0.5, lw=1)
-    axes[1].set_title(f"{result.channel} Cross Mode", fontsize=8)
-    axes[1].set_xlabel("Temperature (K)", fontsize=7)
-    axes[1].set_ylabel("Frequency (Hz)", fontsize=7)
-    axes[1].legend(loc="lower left", framealpha=0, fontsize=7)
-    axes[1].tick_params(direction="in", top=True, right=True, labelsize=7)
+    ax.plot(T, f01_est, "o", ms=3, c="tab:blue", label="$f_0$")
+    ax.plot(T, f02_est, "o", ms=3, c="tab:orange", label="$f_1$")
+    ax.axhline(result.f01_0, ls="--", c="tab:blue", alpha=0.5, lw=1)
+    ax.axhline(result.f02_0, ls="--", c="tab:orange", alpha=0.5, lw=1)
+    ax.set_title(f"{result.channel} Acoustic Modes", fontsize=8)
+    ax.set_xlabel("Temperature (K)", fontsize=7)
+    ax.set_ylabel("Frequency (Hz)", fontsize=7)
+    ax.legend(loc="lower left", framealpha=0, fontsize=7)
+    ax.tick_params(direction="in", top=True, right=True, labelsize=7)
 
     if save_fig:
         out_name = output_filename or f"diagnostic_freq_{result.channel}.pdf"
@@ -80,6 +67,7 @@ def plot_frequency_extrapolation(
         plt.show()
 
     return fig
+
 
 
 def plot_t_lambda_fit(
@@ -202,8 +190,7 @@ def run_diagnostics(
         results[ch] = res
 
         print(f"  Fitted T_lambda: {res.Tc:.5f} K")
-        print(f"  Direct 0K frequencies: f01_0 = {res.direct.f01_0:.2f} Hz, f02_0 = {res.direct.f02_0:.2f} Hz")
-        print(f"  Cross  0K frequencies: f01_0 = {res.cross.f01_0:.2f} Hz, f02_0 = {res.cross.f02_0:.2f} Hz")
+        print(f"  0K frequencies: f01_0 = {res.f01_0:.2f} Hz, f02_0 = {res.f02_0:.2f} Hz")
 
         plot_frequency_extrapolation(res, save_fig=save_figs, show_fig=show_figs)
         plot_t_lambda_fit(res, save_fig=save_figs, show_fig=show_figs)

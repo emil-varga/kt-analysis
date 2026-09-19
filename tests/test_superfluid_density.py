@@ -84,17 +84,20 @@ def test_process_channel_density_manual():
     res = process_channel_density(
         "10nm",
         zero_k_method="manual",
-        f01_0_dir=747.0,
-        f02_0_dir=1004.0,
-        f01_0_cr=747.0,
-        f02_0_cr=1004.0,
+        f01_0=747.0,
+        f02_0=1004.0,
     )
     assert res.channel == "10nm"
     assert res.Dc_nm == 10.0
     assert len(res.T) > 100
     assert 2.15 < res.Tc < 2.18
+    assert res.f01_0 == 747.0
+    assert res.f02_0 == 1004.0
     assert res.direct.f01_0 == 747.0
-    assert res.direct.f02_0 == 1004.0
+    assert res.cross.f02_0 == 1004.0
+    assert len(res.rhosb) == len(res.T)
+    assert len(res.rhosc) == len(res.T)
     assert len(res.direct.rhosb) == len(res.T)
-    assert len(res.direct.rhosc) == len(res.T)
+    assert len(res.cross.rhosc) == len(res.T)
+
 

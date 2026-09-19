@@ -489,18 +489,40 @@ class ModeDensityResult:
 
 @dataclass
 class ChannelDensityResult:
-    """Superfluid density and transition temperature results for a nanochannel."""
+    """
+    Superfluid density, acoustic resonance parameters, and transition temperature results for a nanochannel.
+
+    Because direct and cross acoustic resonance modes are fitted simultaneously, their resonance frequencies
+    and resulting superfluid densities are identical. Quality factors Q, however, are measured on both channels.
+    """
 
     channel: str
     Dc_nm: float
     T: np.ndarray
     Tc: float
-    direct: ModeDensityResult
-    cross: ModeDensityResult
+    f01_0: float
+    f02_0: float
+    rhosb: np.ndarray
+    rhosc: np.ndarray
+    drhos: np.ndarray
+    T_cutoff: float | None = None
+    gap: float | None = None
+    fit_res0: Any | None = None
+    fit_res1: Any | None = None
     Q1_dir: np.ndarray | None = None
     Q2_dir: np.ndarray | None = None
     Q1_cr: np.ndarray | None = None
     Q2_cr: np.ndarray | None = None
+
+    @property
+    def direct(self) -> ChannelDensityResult:
+        """Compatibility property providing self."""
+        return self
+
+    @property
+    def cross(self) -> ChannelDensityResult:
+        """Compatibility property providing self."""
+        return self
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary matching the cached .npy format."""
@@ -509,14 +531,14 @@ class ChannelDensityResult:
             "Dc_nm": self.Dc_nm,
             "T (K)": self.T,
             "T_lambda (K)": self.Tc,
-            "rhosb": self.direct.rhosb,
-            "rhosc": self.direct.rhosc,
-            "rhosb_c": self.cross.rhosb,
-            "rhosc_c": self.cross.rhosc,
-            "f01_0_dir": self.direct.f01_0,
-            "f02_0_dir": self.direct.f02_0,
-            "f01_0_cr": self.cross.f01_0,
-            "f02_0_cr": self.cross.f02_0,
+            "rhosb": self.rhosb,
+            "rhosc": self.rhosc,
+            "rhosb_c": self.rhosb,
+            "rhosc_c": self.rhosc,
+            "f01_0_dir": self.f01_0,
+            "f02_0_dir": self.f02_0,
+            "f01_0_cr": self.f01_0,
+            "f02_0_cr": self.f02_0,
         }
 
 
@@ -524,14 +546,16 @@ def process_channel_density(
     data_or_channel: str | dict[str, Any],
     Dc_nm: float | None = None,
     zero_k_method: str = "tune",
-    f01_0_dir: float | None = None,
-    f02_0_dir: float | None = None,
-    f01_0_cr: float | None = None,
-    f02_0_cr: float | None = None,
+    f01_0: float | None = None,
+    f02_0: float | None = None,
     tail_cut_Tc: int | None = None,
+    **kwargs: Any,
 ) -> ChannelDensityResult:
     """
-    Process raw resonance fit data to compute superfluid densities for both direct and cross modes.
+    Process raw resonance fit data to compute superfluid densities.
+
+    Because direct and cross acoustic resonance frequencies are fitted simultaneously,
+    a single unified set of resonance frequencies and superfluid densities is computed.
 
     Parameters
     ----------
@@ -541,16 +565,24 @@ def process_channel_density(
         Confinement height in nanometers. Inferred from channel name if not provided.
     zero_k_method : {'tune', 'extrapolate', 'manual'}
         Method to determine 0 K limit frequencies.
-    f01_0_dir, f02_0_dir, f01_0_cr, f02_0_cr : float, optional
+    f01_0, f02_0 : float, optional
         Explicit 0 K limit frequencies when zero_k_method='manual' or overriding.
     tail_cut_Tc : int
         Points to trim from high-T end when fitting T_lambda.
+    **kwargs : Any
+        Supports legacy arguments such as f01_0_dir, f02_0_dir, f01_0_cr, f02_0_cr.
 
     Returns
     -------
     ChannelDensityResult
         Computed densities, 0K frequencies, and transition temperature.
     """
+    # Support legacy parameter names if passed
+    if f01_0 is None:
+        f01_0 = kwargs.get("f01_0_dir", kwargs.get("f01_0_cr"))
+    if f02_0 is None:
+        f02_0 = kwargs.get("f02_0_dir", kwargs.get("f02_0_cr"))
+
     if isinstance(data_or_channel, str):
         channel_str = data_or_channel.lower()
         if "10nm" in channel_str:
@@ -583,10 +615,9 @@ def process_channel_density(
             Dc_nm = float(d.get("Dc_nm", 20.0))
 
     T = np.array(d["T (K)"])
-    f01d = np.array(d["f01_dir (Hz)"])
-    f02d = np.array(d["f02_dir (Hz)"])
-    f01c = np.array(d["f01_cr (Hz)"])
-    f02c = np.array(d["f02_cr (Hz)"])
+    # Resonance frequencies are identical between dir and cr
+    f01 = np.array(d.get("f01_dir (Hz)", d.get("f01 (Hz)", d.get("f01_cr (Hz)"))))
+    f02 = np.array(d.get("f02_dir (Hz)", d.get("f02 (Hz)", d.get("f02_cr (Hz)"))))
 
     Q1d = np.array(d["Q1_dir"]) if "Q1_dir" in d else None
     Q2d = np.array(d["Q2_dir"]) if "Q2_dir" in d else None
@@ -596,10 +627,8 @@ def process_channel_density(
     # Sort in ascending temperature
     sort_idx = np.argsort(T)
     T = T[sort_idx]
-    f01d = f01d[sort_idx]
-    f02d = f02d[sort_idx]
-    f01c = f01c[sort_idx]
-    f02c = f02c[sort_idx]
+    f01 = f01[sort_idx]
+    f02 = f02[sort_idx]
     if Q1d is not None:
         Q1d = Q1d[sort_idx]
         Q2d = Q2d[sort_idx]
@@ -608,39 +637,21 @@ def process_channel_density(
 
     Dc_m = Dc_nm * 1e-9
 
-    # Determine 0K frequencies for direct mode
-    res0d, res1d = None, None
-    if f01_0_dir is not None and f02_0_dir is not None:
-        f01_0_d, f02_0_d = f01_0_dir, f02_0_dir
-        gap_d = None
+    # Determine 0K frequencies
+    res0, res1 = None, None
+    if f01_0 is not None and f02_0 is not None:
+        f01_0_val, f02_0_val = f01_0, f02_0
+        gap = None
     elif zero_k_method in ("extrapolate", "tune"):
-        f01_0_ext_d, f02_0_ext_d, res0d, res1d = extrapolate_zero_k_frequencies(
-            T, f01d, f02d, Dc=Dc_m
+        f01_0_ext, f02_0_ext, res0, res1 = extrapolate_zero_k_frequencies(
+            T, f01, f02, Dc=Dc_m
         )
         if zero_k_method == "tune":
-            f01_0_d, f02_0_d, gap_d = tune_zero_k_frequencies(
-                T, f01d, f02d, f01_0_ext_d, f02_0_ext_d, Dc_nm=Dc_nm
+            f01_0_val, f02_0_val, gap = tune_zero_k_frequencies(
+                T, f01, f02, f01_0_ext, f02_0_ext, Dc_nm=Dc_nm
             )
         else:
-            f01_0_d, f02_0_d, gap_d = f01_0_ext_d, f02_0_ext_d, None
-    else:
-        raise ValueError(f"Unknown zero_k_method: {zero_k_method}")
-
-    # Determine 0K frequencies for cross mode
-    res0c, res1c = None, None
-    if f01_0_cr is not None and f02_0_cr is not None:
-        f01_0_c, f02_0_c = f01_0_cr, f02_0_cr
-        gap_c = None
-    elif zero_k_method in ("extrapolate", "tune"):
-        f01_0_ext_c, f02_0_ext_c, res0c, res1c = extrapolate_zero_k_frequencies(
-            T, f01c, f02c, Dc=Dc_m
-        )
-        if zero_k_method == "tune":
-            f01_0_c, f02_0_c, gap_c = tune_zero_k_frequencies(
-                T, f01c, f02c, f01_0_ext_c, f02_0_ext_c, Dc_nm=Dc_nm
-            )
-        else:
-            f01_0_c, f02_0_c, gap_c = f01_0_ext_c, f02_0_ext_c, None
+            f01_0_val, f02_0_val, gap = f01_0_ext, f02_0_ext, None
     else:
         raise ValueError(f"Unknown zero_k_method: {zero_k_method}")
 
@@ -649,58 +660,39 @@ def process_channel_density(
 
     # Mode existence cutoffs (above T_cutoff, the confined Helmholtz mode ceases to exist)
     channel_cutoffs = {
-        "10nm": (2.1613, 2.1633),
-        "15nm": (2.1667, 2.1670),
-        "20nm": (2.1711, 2.1732),
+        "10nm": 2.1613,
+        "15nm": 2.1667,
+        "20nm": 2.1711,
     }
-    t_cut_d, t_cut_c = channel_cutoffs.get(channel, (None, None))
+    t_cutoff = channel_cutoffs.get(channel, None)
 
     # Compute densities
     ref = ReferenceThermodynamics.get_instance()
     rho_T = ref.total_density(T)
 
-    rhosb_d, rhosc_d, drhos_d = calculate_superfluid_density(T, f01d, f02d, f01_0_d, f02_0_d, rho=rho_T)
-    rhosb_c, rhosc_c, drhos_c = calculate_superfluid_density(T, f01c, f02c, f01_0_c, f02_0_c, rho=rho_T)
+    rhosb, rhosc, drhos = calculate_superfluid_density(T, f01, f02, f01_0_val, f02_0_val, rho=rho_T)
 
     # Fit T_lambda
-    Tc, _ = fit_t_lambda(T, f01d, f01_0_d, tail_cut=tail_cut_Tc)
-
-    direct_res = ModeDensityResult(
-        mode="direct",
-        f01_0=f01_0_d,
-        f02_0=f02_0_d,
-        rhosb=rhosb_d,
-        rhosc=rhosc_d,
-        drhos=drhos_d,
-        T_cutoff=t_cut_d,
-        gap=gap_d,
-        fit_res0=res0d,
-        fit_res1=res1d,
-    )
-
-    cross_res = ModeDensityResult(
-        mode="cross",
-        f01_0=f01_0_c,
-        f02_0=f02_0_c,
-        rhosb=rhosb_c,
-        rhosc=rhosc_c,
-        drhos=drhos_c,
-        T_cutoff=t_cut_c,
-        gap=gap_c,
-        fit_res0=res0c,
-        fit_res1=res1c,
-    )
+    Tc, _ = fit_t_lambda(T, f01, f01_0_val, tail_cut=tail_cut_Tc)
 
     return ChannelDensityResult(
         channel=channel,
         Dc_nm=Dc_nm,
         T=T,
         Tc=Tc,
-        direct=direct_res,
-        cross=cross_res,
+        f01_0=f01_0_val,
+        f02_0=f02_0_val,
+        rhosb=rhosb,
+        rhosc=rhosc,
+        drhos=drhos,
+        T_cutoff=t_cutoff,
+        gap=gap,
+        fit_res0=res0,
+        fit_res1=res1,
         Q1_dir=Q1d,
         Q2_dir=Q2d,
         Q1_cr=Q1c,
         Q2_cr=Q2c,
     )
+
 
