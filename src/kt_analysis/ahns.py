@@ -12,11 +12,15 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import pickle
 from typing import Any, Dict, Optional, Tuple, Union
 import numpy as np
 from scipy.integrate import solve_ivp
-from scipy.optimize import curve_fit
+from scipy.optimize import curve_fit, least_squares
 from scipy.special import i0e, i1e
+
+from kt_analysis.config import get_processed_data_path
 
 try:
     from lmfit import Model
@@ -258,11 +262,16 @@ def ahns_2(
             K_final = K_start
             y_final = y_start
 
-        Re_epsilon = K_start / K_final if K_final > 0 else np.nan
+        if K_final > 1e-12:
+            Re_epsilon = K_start / K_final
+        else:
+            Re_epsilon = 1e12  # Fully screened / unbound vortex phase: 1/Re_eps -> 0
+
         Im_epsilon = (np.pi**4) * K_start * (y_final**2)
         epsilon = Re_epsilon + 1j * Im_epsilon
 
-        dissipation = epsilon.imag / (np.abs(epsilon) ** 2)
+        denom = np.abs(epsilon) ** 2
+        dissipation = epsilon.imag / denom if denom > 0 else 0.0
         Q_inv = scale_factor * np.abs(dissipation)
 
         Q_inv_list.append(Q_inv)
@@ -394,4 +403,685 @@ def fit_roton_gap_enhancement(
     intercept_mean = float(np.mean(intercepts))
 
     return gap_mean, gap_err, intercept_mean
+
+
+@dataclass
+class DielectricResult:
+    """
+    Complex dielectric constant and response functions for nanoconfined superfluid 4He.
+
+    In the AHNS dynamic scaling theory, the acoustic response of the vortex gas is described
+    by an effective complex dielectric function:
+        - Real part of normalized response: Re[1/eps] = rhosc / rhosc0,
+          where rhosc is the confined superfluid density and rhosc0 is the bulk superfluid
+          density reduced by 2D roton excitations: rhosc0 = rhosb - rhon_2d / Dc.
+        - Imaginary part: from the higher-mode dissipation peak Delta(1/Q) = Q_1c^-1 - Q_0d^-1 * (f0d / f1c).
+          In AHNS theory, Delta(1/Q) = C_scale * Im[-1/eps] = C_scale * Im[eps] / |eps|^2.
+
+    Attributes
+    ----------
+    channel : str
+        Nanochannel identifier ('10nm', '15nm', '20nm').
+    Dc_nm : float
+        Confinement height in nanometers.
+    T : np.ndarray
+        Temperature array in Kelvin.
+    Tc : float
+        Superfluid lambda transition temperature T_lambda in Kelvin.
+    rhosb : np.ndarray
+        Bare 3D bulk superfluid density (kg/m^3).
+    rhosc : np.ndarray
+        Confined 3D superfluid density (kg/m^3).
+    rhosc0 : np.ndarray
+        Bulk 3D superfluid density reduced by 2D roton excitations (kg/m^3).
+    rhon_2d : np.ndarray
+        2D roton normal fluid density (kg/m^2).
+    re_eps : np.ndarray
+        Real part of normalized response: rhosc / rhosc0.
+    im_eps : np.ndarray
+        Imaginary part from higher-mode dissipation: Delta(1/Q).
+    invQdiff : np.ndarray
+        Alias for im_eps.
+    scale_factor : float
+        Geometric coupling prefactor relating Delta(1/Q) to Im[-1/eps].
+    """
+
+    channel: str
+    Dc_nm: float
+    T: np.ndarray
+    Tc: float
+    rhosb: np.ndarray
+    rhosc: np.ndarray
+    rhosc0: np.ndarray
+    rhon_2d: np.ndarray
+    re_eps: np.ndarray
+    im_eps: np.ndarray
+    scale_factor: float = 1.0
+
+    @property
+    def invQdiff(self) -> np.ndarray:
+        """Alias for higher-mode dissipation im_eps."""
+        return self.im_eps
+
+    @property
+    def eps_inv(self) -> np.ndarray:
+        """
+        Complex normalized response function:
+        eps^-1 = Re[1/eps] - i * (Delta Q^-1 / scale_factor).
+        """
+        return self.re_eps - 1j * (self.im_eps / self.scale_factor)
+
+    @property
+    def eps(self) -> np.ndarray:
+        """
+        Complex screening dielectric constant:
+        eps = 1 / eps^-1.
+        """
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return 1.0 / self.eps_inv
+
+    @property
+    def re_screening(self) -> np.ndarray:
+        """Real part of screening dielectric constant Re[eps] ~ rhosc0 / rhosc."""
+        return np.real(self.eps)
+
+    @property
+    def im_screening(self) -> np.ndarray:
+        """Imaginary part of screening dielectric constant Im[eps]."""
+        return np.imag(self.eps)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert result to dictionary for export or serialization."""
+        return {
+            "channel": self.channel,
+            "Dc_nm": self.Dc_nm,
+            "T (K)": self.T,
+            "T_lambda (K)": self.Tc,
+            "rhosb": self.rhosb,
+            "rhosc": self.rhosc,
+            "rhosc0": self.rhosc0,
+            "rhon_2d": self.rhon_2d,
+            "re_eps": self.re_eps,
+            "im_eps": self.im_eps,
+            "invQdiff": self.im_eps,
+            "scale_factor": self.scale_factor,
+        }
+
+
+def calculate_dielectric_constant(
+    data_or_channel: Union[str, Path, Dict[str, Any], Any],
+    Dc_nm: Optional[float] = None,
+    gap: float = 5.0,
+    scale_factor: float = 1.0,
+    T_cut_low: Optional[float] = None,
+    T_cut_high: Optional[float] = None,
+) -> DielectricResult:
+    """
+    Calculate both real and imaginary parts of the complex "dielectric" constant epsilon.
+
+    - Real part: Re[1/eps] = rhosc / rhosc0, where rhosc is the confined superfluid density
+      and rhosc0 = rhosb - rhon_2d / Dc is the bulk superfluid density reduced by roton excitations.
+    - Imaginary part: Im[-1/eps] = Delta(1/Q) / scale_factor, where Delta(1/Q) is the net acoustic
+      dissipation of the higher (antisymmetric) resonance mode after background subtraction.
+
+    Parameters
+    ----------
+    data_or_channel : str, Path, dict, or ChannelDensityResult
+        Channel name ('10nm', '15nm', '20nm'), file path, or pre-loaded data dictionary.
+    Dc_nm : float, optional
+        Confinement height in nanometers. Inferred from channel name if not provided.
+    gap : float
+        Roton energy gap in Kelvin (default 5.0 K).
+    scale_factor : float
+        Geometric amplitude prefactor relating Q^-1 to Im[-1/eps] (default 1.0).
+    T_cut_low, T_cut_high : float, optional
+        Temperature cutoffs for background dissipation subtraction if invQdiff is not precomputed.
+
+    Returns
+    -------
+    DielectricResult
+        Structured dataclass containing real/imaginary parts and thermodynamic variables.
+    """
+    channel = "custom"
+    d = None
+
+    if isinstance(data_or_channel, (str, Path)):
+        s = str(data_or_channel).lower()
+        if "10nm" in s:
+            channel = "10nm"
+            if Dc_nm is None:
+                Dc_nm = 10.0
+        elif "15nm" in s:
+            channel = "15nm"
+            if Dc_nm is None:
+                Dc_nm = 15.0
+        elif "20nm" in s:
+            channel = "20nm"
+            if Dc_nm is None:
+                Dc_nm = 20.0
+
+        p = Path(data_or_channel)
+        if not p.exists():
+            # Try loading processed data summary (e.g. 10nm.npy)
+            p = get_processed_data_path(f"{channel}.npy")
+        if p.exists():
+            d = np.load(p, allow_pickle=True).item()
+    elif isinstance(data_or_channel, dict):
+        d = data_or_channel
+        channel = str(d.get("channel", "custom"))
+        if Dc_nm is None:
+            Dc_nm = float(d.get("Dc_nm", 20.0))
+    elif hasattr(data_or_channel, "to_dict"):
+        d = data_or_channel.to_dict()
+        channel = getattr(data_or_channel, "channel", "custom")
+        if Dc_nm is None:
+            Dc_nm = float(getattr(data_or_channel, "Dc_nm", 20.0))
+
+    if d is None or "rhosb" not in d or "rhosc" not in d:
+        # Fall back to process_channel_density
+        from kt_analysis.superfluid_density import process_channel_density
+        res = process_channel_density(data_or_channel, Dc_nm=Dc_nm)
+        d = res.to_dict()
+        channel = res.channel
+        Dc_nm = res.Dc_nm
+
+    if Dc_nm is None:
+        Dc_nm = float(d.get("Dc_nm", 20.0))
+
+    T = np.array(d["T (K)"])
+    Tc = float(d.get("T_lambda (K)", 2.1768))
+    rhosb = np.array(d["rhosb"])
+    rhosc = np.array(d["rhosc"])
+
+    # 2D roton normal-fluid density
+    rhon_2d = interpolate_roton_2d(T, Tc, gap=gap)
+    Dc_m = Dc_nm * 1e-9
+
+    # Bulk superfluid density reduced by rotons
+    rhosc0 = rhosb - rhon_2d / Dc_m
+
+    # Real part of normalized response: rhosc / rhosc0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        re_eps = rhosc / rhosc0
+
+    # Imaginary part: dissipation of the higher mode (invQdiff)
+    if "invQdiff" in d:
+        invQdiff = np.array(d["invQdiff"])
+    else:
+        # Compute dissipation subtraction from quality factors if available
+        if "Q1_dir" in d and "Q2_cr" in d:
+            f01d = np.array(d.get("f01_dir (Hz)", d.get("f01 (Hz)")))
+            f02c = np.array(d.get("f02_cr (Hz)", d.get("f02 (Hz)")))
+            Q1d = np.array(d["Q1_dir"])
+            Q2c = np.array(d["Q2_cr"])
+
+            default_cuts = {
+                "10nm": (2.15, 2.17),
+                "15nm": (2.162, 2.171),
+                "20nm": (2.167, 2.175),
+            }
+            cut_low, cut_high = default_cuts.get(channel, (2.15, 2.17))
+            if T_cut_low is not None:
+                cut_low = T_cut_low
+            if T_cut_high is not None:
+                cut_high = T_cut_high
+
+            invQdiff, _, _ = subtract_background_dissipation(
+                T, f01d, f02c, Q1d, Q2c, cut_low, cut_high
+            )
+        else:
+            invQdiff = np.zeros_like(T)
+
+    return DielectricResult(
+        channel=channel,
+        Dc_nm=Dc_nm,
+        T=T,
+        Tc=Tc,
+        rhosb=rhosb,
+        rhosc=rhosc,
+        rhosc0=rhosc0,
+        rhon_2d=rhon_2d,
+        re_eps=re_eps,
+        im_eps=invQdiff,
+        scale_factor=scale_factor,
+    )
+
+
+@dataclass
+class AHNSFitResult:
+    """
+    Results of fitting the AHNS dynamic scaling theory to dielectric constant data.
+
+    Attributes
+    ----------
+    channel : str
+        Nanochannel identifier ('10nm', '15nm', '20nm').
+    mode : str
+        Fitting objective ('joint', 'dissipation', 'real').
+    D : float
+        Fitted vortex diffusion coefficient (m^2/s).
+    y0 : float
+        Fitted initial vortex fugacity.
+    v : float
+        Fitted drift velocity parameter Vs/V0.
+    scale_factor : float
+        Fitted dissipation amplitude coupling factor.
+    D_err, y0_err, v_err, scale_factor_err : float
+        Estimated standard errors for fitted parameters.
+    TKT_fit : float
+        Transition temperature in Kelvin determined from K(l_max) = 2/pi.
+    T : np.ndarray
+        Temperature array in fit window (Kelvin).
+    q_inv_exp : np.ndarray
+        Experimental dissipation in fit window.
+    q_inv_theo : np.ndarray
+        Theoretical AHNS dissipation in fit window.
+    eps_re_exp : np.ndarray
+        Experimental real ratio rhosc / rhosc0 in fit window.
+    eps_re_theo : np.ndarray
+        Theoretical real ratio 1 / Re[eps] in fit window.
+    chisq : float
+        Sum of squared residuals.
+    redchi : float
+        Reduced chi-squared (chisq / degrees of freedom).
+    r_squared : float
+        Coefficient of determination R^2.
+    success : bool
+        Whether optimizer converged successfully.
+    message : str
+        Optimizer termination message.
+    cov : np.ndarray, optional
+        Estimated parameter covariance matrix.
+    """
+
+    channel: str
+    mode: str
+    D: float
+    y0: float
+    v: float
+    scale_factor: float
+    D_err: float
+    y0_err: float
+    v_err: float
+    scale_factor_err: float
+    TKT_fit: float
+    T: np.ndarray
+    q_inv_exp: np.ndarray
+    q_inv_theo: np.ndarray
+    eps_re_exp: np.ndarray
+    eps_re_theo: np.ndarray
+    chisq: float
+    redchi: float
+    r_squared: float
+    success: bool
+    message: str
+    cov: Optional[np.ndarray] = None
+
+    def summary(self) -> str:
+        """Return formatted summary table of AHNS fit results."""
+        lines = [
+            f"===========================================================",
+            f"AHNS Dynamic Scaling Fit Results: {self.channel} ({self.mode} mode)",
+            f"===========================================================",
+            f"  Diffusion coeff (D):     {self.D:.3e} ± {self.D_err:.3e} m^2/s",
+            f"  Initial fugacity (y0):   {self.y0:.4f} ± {self.y0_err:.4f}",
+            f"  Velocity ratio (v):      {self.v:.4e} ± {self.v_err:.4e}",
+            f"  Scale factor (C_scale):  {self.scale_factor:.4f} ± {self.scale_factor_err:.4f}",
+            f"  Fitted T_KT:             {self.TKT_fit:.5f} K",
+            f"-----------------------------------------------------------",
+            f"  Reduced Chi^2:           {self.redchi:.4e}",
+            f"  R^2 (goodness-of-fit):   {self.r_squared:.4f}",
+            f"  Convergence:             {self.success} ({self.message})",
+            f"===========================================================",
+        ]
+        return "\n".join(lines)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert fit result to dictionary for serialization."""
+        return {
+            "channel": self.channel,
+            "mode": self.mode,
+            "D": self.D,
+            "y0": self.y0,
+            "v": self.v,
+            "scale_factor": self.scale_factor,
+            "D_err": self.D_err,
+            "y0_err": self.y0_err,
+            "v_err": self.v_err,
+            "scale_factor_err": self.scale_factor_err,
+            "TKT_fit": self.TKT_fit,
+            "T": self.T,
+            "q_inv_exp": self.q_inv_exp,
+            "q_inv_theo": self.q_inv_theo,
+            "eps_re_exp": self.eps_re_exp,
+            "eps_re_theo": self.eps_re_theo,
+            "chisq": self.chisq,
+            "redchi": self.redchi,
+            "r_squared": self.r_squared,
+            "success": self.success,
+            "message": self.message,
+            "cov": self.cov,
+        }
+
+    def save(self, filepath: Union[str, Path]):
+        """Save fit result to file (.sav or .npy)."""
+        p = Path(filepath)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb") as f:
+            pickle.dump(self.to_dict(), f)
+
+    @classmethod
+    def load(cls, filepath: Union[str, Path]) -> "AHNSFitResult":
+        """Load saved AHNS fit result from file."""
+        p = Path(filepath)
+        if not p.exists():
+            p = get_processed_data_path(p.name)
+        with open(p, "rb") as f:
+            d = pickle.load(f)
+        return cls(
+            channel=d["channel"],
+            mode=d["mode"],
+            D=d["D"],
+            y0=d["y0"],
+            v=d["v"],
+            scale_factor=d["scale_factor"],
+            D_err=d.get("D_err", np.nan),
+            y0_err=d.get("y0_err", np.nan),
+            v_err=d.get("v_err", np.nan),
+            scale_factor_err=d.get("scale_factor_err", np.nan),
+            TKT_fit=d["TKT_fit"],
+            T=d["T"],
+            q_inv_exp=d["q_inv_exp"],
+            q_inv_theo=d["q_inv_theo"],
+            eps_re_exp=d["eps_re_exp"],
+            eps_re_theo=d["eps_re_theo"],
+            chisq=d["chisq"],
+            redchi=d["redchi"],
+            r_squared=d["r_squared"],
+            success=d["success"],
+            message=d["message"],
+            cov=d.get("cov", None),
+        )
+
+
+def fit_ahns(
+    dielectric: DielectricResult,
+    mode: str = "joint",
+    T_min: Optional[float] = None,
+    T_max: Optional[float] = None,
+    p0: Optional[Dict[str, float]] = None,
+    bounds: Optional[Dict[str, Tuple[float, float]]] = None,
+    omega: float = 2 * np.pi * 300,
+    a0: float = 1.5e-10,
+    C: float = 0.1,
+    weight_re: float = 1.0,
+    weight_im: float = 10.0,
+    max_nfev: int = 150,
+    ftol: float = 1e-4,
+    xtol: float = 1e-4,
+) -> AHNSFitResult:
+    """
+    Fit the AHNS dynamic scaling theory to experimental dielectric constant / dissipation data.
+
+    Parameters
+    ----------
+    dielectric : DielectricResult
+        Dielectric result containing real/imaginary parts and bare superfluid density.
+    mode : {'joint', 'dissipation', 'real'}
+        Fitting objective:
+        - 'joint' (default): Simultaneously fits real ratio (rhosc/rhosc0) and dissipation (Delta Q^-1).
+        - 'dissipation': Fits dissipation peak Delta Q^-1 alone.
+        - 'real': Fits real ratio rhosc / rhosc0 alone.
+    T_min, T_max : float, optional
+        Temperature bounds for fitting. Defaults to active transition region [Tc - 0.012, Tc - 0.001].
+    p0 : dict, optional
+        Initial guesses for parameters: log10_D, y0, scale_factor, v.
+    bounds : dict, optional
+        Parameter bounds: (lower, upper) for each parameter.
+    omega : float
+        Acoustic angular frequency in rad/s (default 2 * pi * 300).
+    a0 : float
+        Vortex core radius in meters (default 1.5e-10 m).
+    C : float
+        Vortex core energy coupling parameter (default 0.1).
+    weight_re : float
+        Relative weight for real part residuals in joint mode (default 1.0).
+    weight_im : float
+        Relative weight for dissipation residuals in joint mode (default 10.0).
+    max_nfev : int
+        Maximum number of function evaluations (default 150).
+    ftol, xtol : float
+        Tolerance for termination (default 1e-4).
+
+    Returns
+    -------
+    AHNSFitResult
+        Fitted parameters, uncertainties, evaluated theoretical curves, and goodness-of-fit metrics.
+    """
+    T = dielectric.T
+    Tc = dielectric.Tc
+    rhosc2D_0 = dielectric.rhosc0 * (dielectric.Dc_nm * 1e-9)
+    re_eps = dielectric.re_eps
+    im_eps = dielectric.im_eps
+
+    # Auto-detect fit window around dissipation peak if not provided
+    if T_min is None or T_max is None:
+        valid_q = np.isfinite(im_eps) & (rhosc2D_0 > 0) & (im_eps > 0)
+        if np.any(valid_q):
+            T_valid = T[valid_q]
+            q_valid = im_eps[valid_q]
+            peak_idx = np.nanargmax(q_valid)
+            T_peak = float(T_valid[peak_idx])
+            if T_min is None:
+                T_min = T_peak - 0.005
+            if T_max is None:
+                T_max = T_peak + 0.004
+        else:
+            if T_min is None:
+                T_min = Tc - 0.020
+            if T_max is None:
+                T_max = Tc - 0.003
+
+    mask = (
+        (T >= T_min)
+        & (T <= T_max)
+        & (rhosc2D_0 > 0)
+        & np.isfinite(re_eps)
+        & np.isfinite(im_eps)
+    )
+
+    T_fit = T[mask]
+    rho_fit = rhosc2D_0[mask]
+    re_fit = re_eps[mask]
+    im_fit = im_eps[mask]
+
+    if len(T_fit) < 4:
+        raise ValueError(
+            f"Not enough valid data points in temperature range [{T_min:.4f}, {T_max:.4f}] K (found {len(T_fit)})."
+        )
+
+    # Initial guesses
+    init_p = {
+        "log10_D": -13.0,
+        "y0": 0.05,
+        "scale_factor": float(np.clip(np.nanmax(im_fit) / 0.15, 0.05, 1.0)),
+        "v": 0.0,
+    }
+    if p0 is not None:
+        init_p.update(p0)
+
+    # Parameter bounds
+    default_bounds = {
+        "log10_D": (-16.0, -9.0),
+        "y0": (0.001, 1.0),
+        "scale_factor": (0.001, 5.0),
+        "v": (0.0, 1.0),
+    }
+    if bounds is not None:
+        default_bounds.update(bounds)
+
+    param_names = ["log10_D", "y0", "scale_factor", "v"]
+    p_start = [init_p[k] for k in param_names]
+    lower_b = [default_bounds[k][0] for k in param_names]
+    upper_b = [default_bounds[k][1] for k in param_names]
+
+    def residuals(p):
+        logD, y0_val, scale_val, v_val = p
+        D_val = 10.0**logD
+        q_inv, eps_re_arr, _ = ahns_2(
+            T_fit,
+            rho_fit,
+            omega=omega,
+            D=D_val,
+            a0=a0,
+            y0=y0_val,
+            scale_factor=scale_val,
+            v=v_val,
+            C=C,
+            return_full=True,
+        )
+
+        eps_re_inv_arr = np.where(np.isfinite(eps_re_arr) & (eps_re_arr > 0), 1.0 / eps_re_arr, 0.0)
+        res_im = (q_inv - im_fit) * weight_im
+        res_re = (eps_re_inv_arr - re_fit) * weight_re
+
+        res_im = np.nan_to_num(res_im, nan=1e2, posinf=1e2, neginf=-1e2)
+        res_re = np.nan_to_num(res_re, nan=1e2, posinf=1e2, neginf=-1e2)
+
+        if mode == "joint":
+            return np.concatenate([res_im, res_re])
+        elif mode == "dissipation":
+            return res_im
+        elif mode == "real":
+            return res_re
+        else:
+            raise ValueError(f"Unknown mode: {mode}. Choose 'joint', 'dissipation', or 'real'.")
+
+    opt_res = least_squares(
+        residuals,
+        p_start,
+        bounds=(lower_b, upper_b),
+        max_nfev=max_nfev,
+        ftol=ftol,
+        xtol=xtol,
+        method="trf",
+    )
+
+    opt_logD, opt_y0, opt_scale, opt_v = opt_res.x
+    opt_D = float(10.0**opt_logD)
+
+    # Calculate parameter uncertainties from Jacobian covariance
+    n_pts = len(opt_res.fun)
+    n_pars = len(p_start)
+    dof = max(n_pts - n_pars, 1)
+    s_sq = 2.0 * opt_res.cost / dof
+
+    cov = None
+    errors = np.full(n_pars, np.nan)
+    try:
+        J = opt_res.jac
+        cov = np.linalg.pinv(J.T @ J) * s_sq
+        errors = np.sqrt(np.diag(cov))
+    except Exception:
+        pass
+
+    logD_err = float(errors[0]) if np.isfinite(errors[0]) else np.nan
+    D_err = float(opt_D * np.log(10.0) * logD_err) if np.isfinite(logD_err) else np.nan
+    y0_err = float(errors[1]) if np.isfinite(errors[1]) else np.nan
+    scale_err = float(errors[2]) if np.isfinite(errors[2]) else np.nan
+    v_err = float(errors[3]) if np.isfinite(errors[3]) else np.nan
+
+    # Evaluate best fit on data grid
+    q_inv_theo, eps_re_theo_arr, tkt_val = ahns_2(
+        T_fit,
+        rho_fit,
+        omega=omega,
+        D=opt_D,
+        a0=a0,
+        y0=opt_y0,
+        scale_factor=opt_scale,
+        v=opt_v,
+        C=C,
+        return_full=True,
+    )
+    eps_re_theo = 1.0 / eps_re_theo_arr
+
+    # Goodness of fit
+    chisq = float(2.0 * opt_res.cost)
+    redchi = float(chisq / dof)
+
+    # R^2 for dissipation or joint
+    total_var = np.sum((im_fit - np.mean(im_fit)) ** 2)
+    residual_var = np.sum((q_inv_theo - im_fit) ** 2)
+    r_squared = float(1.0 - residual_var / total_var) if total_var > 0 else np.nan
+
+    return AHNSFitResult(
+        channel=dielectric.channel,
+        mode=mode,
+        D=opt_D,
+        y0=float(opt_y0),
+        v=float(opt_v),
+        scale_factor=float(opt_scale),
+        D_err=D_err,
+        y0_err=y0_err,
+        v_err=v_err,
+        scale_factor_err=scale_err,
+        TKT_fit=tkt_val,
+        T=T_fit,
+        q_inv_exp=im_fit,
+        q_inv_theo=q_inv_theo,
+        eps_re_exp=re_fit,
+        eps_re_theo=eps_re_theo,
+        chisq=chisq,
+        redchi=redchi,
+        r_squared=r_squared,
+        success=bool(opt_res.success),
+        message=str(opt_res.message),
+        cov=cov,
+    )
+
+
+def run_ahns_fits(
+    channels: Tuple[str, ...] = ("10nm", "15nm", "20nm"),
+    mode: str = "joint",
+    save_fits: bool = True,
+    print_summaries: bool = True,
+) -> Dict[str, AHNSFitResult]:
+    """
+    Run AHNS dynamic scaling fits for specified nanochannels and optionally save results.
+
+    Parameters
+    ----------
+    channels : tuple of str
+        Nanochannel identifiers (default: '10nm', '15nm', '20nm').
+    mode : {'joint', 'dissipation', 'real'}
+        Fitting objective (default: 'joint').
+    save_fits : bool
+        If True, saves fitted parameters to data/processed/AHNS_fit_{ch}.sav.
+    print_summaries : bool
+        If True, prints fit summary tables.
+
+    Returns
+    -------
+    dict of {channel: AHNSFitResult}
+    """
+    results = {}
+    for ch in channels:
+        dielectric = calculate_dielectric_constant(ch)
+        fit_res = fit_ahns(dielectric, mode=mode)
+        results[ch] = fit_res
+
+        if print_summaries:
+            print(fit_res.summary())
+            print()
+
+        if save_fits:
+            save_path = get_processed_data_path(f"AHNS_fit_{ch}.sav")
+            fit_res.save(save_path)
+            if print_summaries:
+                print(f"Saved fit result to: {save_path}\n")
+
+    return results
+
+
 

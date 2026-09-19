@@ -27,6 +27,10 @@ from kt_analysis.superfluid_density import (
     process_channel_density,
 )
 from kt_analysis.ahns import (
+    AHNSFitResult,
+    DielectricResult,
+    calculate_dielectric_constant,
+    fit_ahns,
     power_law,
     subtract_background_dissipation,
 )
@@ -204,5 +208,163 @@ def run_diagnostics(
     return results
 
 
+def plot_dielectric_constant(
+    dielectric: DielectricResult,
+    fit_res: Optional[AHNSFitResult] = None,
+    save_fig: bool = False,
+    show_fig: bool = False,
+    output_filename: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Plot the real and imaginary parts of the complex dielectric constant vs (T_lambda - T),
+    together with AHNS dynamic scaling theory fits.
+
+    Parameters
+    ----------
+    dielectric : DielectricResult
+        Calculated dielectric result containing real and imaginary components.
+    fit_res : AHNSFitResult, optional
+        Fitted AHNS model result to overlay.
+    save_fig : bool
+        Whether to save figure to disk.
+    show_fig : bool
+        Whether to display figure interactively.
+    output_filename : str, optional
+        Custom filename for saving figure.
+
+    Returns
+    -------
+    plt.Figure
+    """
+    fig, axes = plt.subplots(1, 3, figsize=(7.5, 2.5), constrained_layout=True)
+
+    dT = (dielectric.Tc - dielectric.T) * 1e3  # in mK
+    # Filter physical superfluid region
+    mask = (dielectric.rhosc0 > 0) & (dielectric.rhosc > 0) & (dT >= -2) & (dT <= 40)
+
+    dT_plot = dT[mask]
+    re_eps_plot = dielectric.re_eps[mask]
+    im_eps_plot = dielectric.im_eps[mask]
+
+    # Panel 0: Real part of normalized response rhosc / rhosc0
+    axes[0].plot(dT_plot, re_eps_plot, "o", ms=2.5, c="tab:blue", mfc="none", label="Data")
+    if fit_res is not None:
+        dT_fit = (dielectric.Tc - fit_res.T) * 1e3
+        axes[0].plot(dT_fit, fit_res.eps_re_theo, "k-", lw=1.5, label="AHNS Fit")
+        if np.isfinite(fit_res.TKT_fit):
+            axes[0].axvline(
+                (dielectric.Tc - fit_res.TKT_fit) * 1e3,
+                ls="--",
+                c="deeppink",
+                lw=1,
+                label=r"$T_{\text{KT}}^{\text{fit}}$",
+            )
+    axes[0].set_xlabel(r"$(T_\lambda - T)$ (mK)", fontsize=8)
+    axes[0].set_ylabel(r"$\text{Re}(\epsilon^{-1}) = \rho_{sc}/\rho_{sc}^0$", fontsize=8)
+    axes[0].set_title(f"{dielectric.channel} Real Response", fontsize=8)
+    axes[0].legend(loc="lower right", framealpha=0, fontsize=7)
+    axes[0].tick_params(direction="in", top=True, right=True, labelsize=7)
+    axes[0].set_xlim([-2, 40])
+    axes[0].set_ylim([0, 1.2])
+
+    # Panel 1: Imaginary part from higher mode dissipation
+    axes[1].plot(dT_plot, im_eps_plot, "o", ms=2.5, c="tab:red", mfc="none", label="Data")
+    if fit_res is not None:
+        dT_fit = (dielectric.Tc - fit_res.T) * 1e3
+        axes[1].plot(dT_fit, fit_res.q_inv_theo, "k-", lw=1.5, label="AHNS Fit")
+        if np.isfinite(fit_res.TKT_fit):
+            axes[1].axvline(
+                (dielectric.Tc - fit_res.TKT_fit) * 1e3,
+                ls="--",
+                c="deeppink",
+                lw=1,
+                label=r"$T_{\text{KT}}^{\text{fit}}$",
+            )
+    axes[1].set_xlabel(r"$(T_\lambda - T)$ (mK)", fontsize=8)
+    axes[1].set_ylabel(r"$\text{Im}(\epsilon) = \Delta Q^{-1}$", fontsize=8)
+    axes[1].set_title(f"{dielectric.channel} Dissipation", fontsize=8)
+    axes[1].legend(loc="upper right", framealpha=0, fontsize=7)
+    axes[1].tick_params(direction="in", top=True, right=True, labelsize=7)
+    axes[1].set_xlim([-2, 40])
+    axes[1].set_ylim([0, max(0.2, float(np.nanmax(im_eps_plot)) * 1.2)])
+
+    # Panel 2: Argand diagram in complex plane (Im vs Re)
+    axes[2].plot(re_eps_plot, im_eps_plot, "o", ms=2.5, c="tab:purple", mfc="none", label="Data")
+    if fit_res is not None:
+        axes[2].plot(fit_res.eps_re_theo, fit_res.q_inv_theo, "k-", lw=1.5, label="AHNS Fit")
+    axes[2].set_xlabel(r"$\text{Re}(\epsilon^{-1})$", fontsize=8)
+    axes[2].set_ylabel(r"$\text{Im}(\epsilon) = \Delta Q^{-1}$", fontsize=8)
+    axes[2].set_title(f"{dielectric.channel} Complex Response", fontsize=8)
+    axes[2].legend(loc="upper left", framealpha=0, fontsize=7)
+    axes[2].tick_params(direction="in", top=True, right=True, labelsize=7)
+
+    if save_fig:
+        out_name = output_filename or f"dielectric_{dielectric.channel}.pdf"
+        out_path = get_figure_path(out_name)
+        fig.savefig(out_path, transparent=True)
+        print(f"Saved dielectric plot: {out_path}")
+
+    if show_fig:
+        plt.show()
+
+    return fig
+
+
+def plot_dielectric_summary(
+    results: Dict[str, DielectricResult],
+    fits: Optional[Dict[str, AHNSFitResult]] = None,
+    save_fig: bool = False,
+    show_fig: bool = False,
+    output_filename: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Summary plot comparing real and imaginary parts of dielectric constant across all channels.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(6.0, 2.7), constrained_layout=True)
+    colors = {"10nm": "tab:blue", "15nm": "tab:orange", "20nm": "tab:green"}
+    labels = {"10nm": "10 nm", "15nm": "15 nm", "20nm": "20 nm"}
+
+    for ch, dres in results.items():
+        col = colors.get(ch, "tab:blue")
+        lbl = labels.get(ch, ch)
+        dT = (dres.Tc - dres.T) * 1e3
+        mask = (dres.rhosc0 > 0) & (dres.rhosc > 0) & (dT >= -2) & (dT <= 45)
+
+        axes[0].plot(dT[mask], dres.re_eps[mask], "o", ms=2, color=col, mfc="none", label=lbl)
+        axes[1].plot(dT[mask], dres.im_eps[mask], "o", ms=2, color=col, mfc="none", label=lbl)
+
+        if fits is not None and ch in fits:
+            fres = fits[ch]
+            dT_fit = (dres.Tc - fres.T) * 1e3
+            axes[0].plot(dT_fit, fres.eps_re_theo, "-", color=col, lw=1.2)
+            axes[1].plot(dT_fit, fres.q_inv_theo, "-", color=col, lw=1.2)
+
+    axes[0].set_xlabel(r"$(T_\lambda - T)$ (mK)", fontsize=8)
+    axes[0].set_ylabel(r"$\text{Re}(\epsilon^{-1}) = \rho_{sc}/\rho_{sc}^0$", fontsize=8)
+    axes[0].set_xlim([-2, 45])
+    axes[0].set_ylim([0, 1.2])
+    axes[0].legend(loc="lower right", framealpha=0, fontsize=7)
+    axes[0].tick_params(direction="in", top=True, right=True, labelsize=7)
+
+    axes[1].set_xlabel(r"$(T_\lambda - T)$ (mK)", fontsize=8)
+    axes[1].set_ylabel(r"$\text{Im}(\epsilon) = \Delta Q^{-1}$", fontsize=8)
+    axes[1].set_xlim([-2, 45])
+    axes[1].set_ylim([0, 0.4])
+    axes[1].legend(loc="upper right", framealpha=0, fontsize=7)
+    axes[1].tick_params(direction="in", top=True, right=True, labelsize=7)
+
+    if save_fig:
+        out_name = output_filename or "dielectric_summary.pdf"
+        out_path = get_figure_path(out_name)
+        fig.savefig(out_path, transparent=True)
+        print(f"Saved dielectric summary plot: {out_path}")
+
+    if show_fig:
+        plt.show()
+
+    return fig
+
+
 if __name__ == "__main__":
     run_diagnostics(save_figs=False, show_figs=False)
+
