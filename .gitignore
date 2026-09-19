@@ -21,3 +21,4 @@ data/processed/
 # Generated output figures (uncomment if you want to exclude generated plots from git)
 figures/*.pdf
 figures/*.png
+notebooks/*.png
