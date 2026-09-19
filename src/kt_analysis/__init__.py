@@ -4,7 +4,7 @@ kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid h
 
 from typing import TYPE_CHECKING
 
-from kt_analysis import config, fitting, rg_model
+from kt_analysis import ahns, config, fitting, kt_plots, rg_model, superfluid_density
 from kt_analysis.fitting import (
     FitResult,
     FitResults,
@@ -13,24 +13,47 @@ from kt_analysis.fitting import (
     process,
     process_confinement,
 )
+from kt_analysis.superfluid_density import (
+    ChannelDensityResult,
+    ModeDensityResult,
+    calculate_superfluid_density,
+    process_channel_density,
+)
+from kt_analysis.ahns import (
+    TKT_cal,
+    ahns_2,
+    rhon_ch,
+    subtract_background_dissipation,
+)
 
 if TYPE_CHECKING:
     from kt_analysis.heatmap import generate_all_heatmaps, generate_heatmap, load_heatmap_data
 
 __version__ = "0.1.0"
 __all__ = [
-    "config",
-    "fitting",
-    "rg_model",
+    "ChannelDensityResult",
     "FitResult",
     "FitResults",
-    "process",
-    "process_confinement",
+    "ModeDensityResult",
+    "TKT_cal",
+    "ahns",
+    "ahns_2",
+    "calculate_superfluid_density",
+    "config",
     "discover_and_sort_sweeps",
     "evaluate_mode_selection",
-    "generate_heatmap",
+    "fitting",
     "generate_all_heatmaps",
+    "generate_heatmap",
+    "kt_plots",
     "load_heatmap_data",
+    "process",
+    "process_channel_density",
+    "process_confinement",
+    "rg_model",
+    "rhon_ch",
+    "subtract_background_dissipation",
+    "superfluid_density",
 ]
 
 

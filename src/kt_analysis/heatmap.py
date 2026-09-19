@@ -12,9 +12,7 @@ import argparse
 import importlib
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
-
-import matplotlib
+from typing import Any, Sequence
 
 # if os.environ.get("DISPLAY") is None:
 #     matplotlib.use("Agg")

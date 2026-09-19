@@ -8,9 +8,10 @@ and optionally saves the result to data/processed/10nm_meas31_cool.npy.
 
 import os
 from pathlib import Path
+import sys
 import matplotlib
 
-if os.environ.get("DISPLAY") is None:
+if os.environ.get("DISPLAY") is None and "ipykernel" not in sys.modules:
     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np

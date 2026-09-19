@@ -10,9 +10,10 @@ import os
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
+import sys
 import matplotlib
 
-if os.environ.get("DISPLAY") is None:
+if os.environ.get("DISPLAY") is None and "ipykernel" not in sys.modules:
     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
