@@ -44,11 +44,11 @@ def plot_frequency_extrapolation(
     fig, ax = plt.subplots(1, 1, figsize=(5.14 / 2, 2.5), constrained_layout=True)
 
     T = result.T
-    f01_est = result.rhosb**0.5 * (result.f01_0 / np.sqrt(result.rhosb.max()))
-    f02_est = result.rhosc**0.5 * (result.f02_0 / np.sqrt(result.rhosc.max()))
+    f01 = result.f01 if result.f01 is not None else result.rhosb**0.5 * (result.f01_0 / np.sqrt(np.nanmax(result.rhosb)))
+    f02 = result.f02 if result.f02 is not None else result.rhosc**0.5 * (result.f02_0 / np.sqrt(np.nanmax(result.rhosc)))
 
-    ax.plot(T, f01_est, "o", ms=3, c="tab:blue", label="$f_0$")
-    ax.plot(T, f02_est, "o", ms=3, c="tab:orange", label="$f_1$")
+    ax.plot(T, f01, "o", ms=3, c="tab:blue", label="$f_0$")
+    ax.plot(T, f02, "o", ms=3, c="tab:orange", label="$f_1$")
     ax.axhline(result.f01_0, ls="--", c="tab:blue", alpha=0.5, lw=1)
     ax.axhline(result.f02_0, ls="--", c="tab:orange", alpha=0.5, lw=1)
     ax.set_title(f"{result.channel} Acoustic Modes", fontsize=8)
@@ -69,7 +69,6 @@ def plot_frequency_extrapolation(
     return fig
 
 
-
 def plot_t_lambda_fit(
     result: ChannelDensityResult,
     save_fig: bool = False,
@@ -85,7 +84,10 @@ def plot_t_lambda_fit(
     ax_ins.tick_params(direction="in", top=True, right=True, labelsize=6)
 
     T = result.T
-    fraction = (result.direct.rhosb / np.max(result.direct.rhosb)) * (result.direct.rhosb.max() / result.direct.rhosb.max())
+    if result.f01 is not None:
+        fraction = (result.f01 / result.f01_0) ** 2
+    else:
+        fraction = result.rhosb / np.nanmax(result.rhosb)
 
     ax.plot(T, fraction, "o", ms=2, label=f"{result.channel} (Tc = {result.Tc:.4f} K)")
     ax.axvline(result.Tc, ls="--", c="black", lw=0.8, label=r"$T_\lambda$")
@@ -126,14 +128,13 @@ def plot_dissipation_subtraction(
     if result.Q1_dir is None or result.Q2_cr is None:
         raise ValueError("Quality factor data (Q1_dir, Q2_cr) not available in result.")
 
-    # Reconstruct mode frequencies
-    ref_f01 = result.direct.rhosb ** 0.5 * (result.direct.f01_0 / np.sqrt(result.direct.rhosb.max()))
-    ref_f02 = result.cross.rhosc ** 0.5 * (result.cross.f02_0 / np.sqrt(result.cross.rhosc.max()))
+    f01 = result.f01 if result.f01 is not None else result.rhosb**0.5 * (result.f01_0 / np.sqrt(np.nanmax(result.rhosb)))
+    f02 = result.f02 if result.f02 is not None else result.rhosc**0.5 * (result.f02_0 / np.sqrt(np.nanmax(result.rhosc)))
 
     invQdiff, invQ1d_fit, popt = subtract_background_dissipation(
         result.T,
-        ref_f01,
-        ref_f02,
+        f01,
+        f02,
         result.Q1_dir,
         result.Q2_cr,
         T_cut_low=T_cut_low,

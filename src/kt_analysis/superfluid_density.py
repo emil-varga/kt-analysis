@@ -505,6 +505,8 @@ class ChannelDensityResult:
     rhosb: np.ndarray
     rhosc: np.ndarray
     drhos: np.ndarray
+    f01: np.ndarray | None = None
+    f02: np.ndarray | None = None
     T_cutoff: float | None = None
     gap: float | None = None
     fit_res0: Any | None = None
@@ -539,6 +541,8 @@ class ChannelDensityResult:
             "f02_0_dir": self.f02_0,
             "f01_0_cr": self.f01_0,
             "f02_0_cr": self.f02_0,
+            "f01": self.f01,
+            "f02": self.f02,
         }
 
 
@@ -685,6 +689,8 @@ def process_channel_density(
         rhosb=rhosb,
         rhosc=rhosc,
         drhos=drhos,
+        f01=f01,
+        f02=f02,
         T_cutoff=t_cutoff,
         gap=gap,
         fit_res0=res0,
