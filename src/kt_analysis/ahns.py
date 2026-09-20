@@ -179,6 +179,11 @@ def ahns_2(
     C: float = 0.1,
     return_full: bool = False,
     jacobian: bool = True,
+    method: str = "LSODA",
+    rtol: float = 1e-8,
+    atol: float = 1e-12,
+    z_max: float = 50.0,
+    y_max: float = 1e6,
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray, float]]:
     """
     Ambegaokar-Halperin-Nelson-Siggia (AHNS) dynamic scaling solver for 2D superfluid dissipation.
@@ -211,22 +216,50 @@ def ahns_2(
     return_full : bool
         If True, returns (Q_inv, Re_epsilon, TKT). Otherwise returns Q_inv.
     jacobian : bool
-        Whether to use the analytical Jacobian in solve_ivp (BDF).
+        Whether to pass the analytical Jacobian to solve_ivp.
+    method : str
+        solve_ivp integrator (default 'LSODA').
+    rtol, atol : float
+        Integrator tolerances. These set the noise floor of the returned curve
+        and therefore the smallest usable finite-difference step when this
+        function is wrapped in an optimizer; the defaults are tight enough that
+        scipy's default step is safe.
+    z_max : float
+        Numerical cap on the drift argument z = 2 * pi * K0 * exp(l) * v.
+        Because z grows exponentially in l, dy/dl ~ y * z / 2 makes y grow like
+        a double exponential, which overflows and stalls the integrator for any
+        appreciable v. Capping z saturates I1(z)/I0(z) -> 1 and keeps the solve
+        finite. This is a numerical guard only: the physically correct treatment
+        is the AHNS velocity cutoff, terminating the flow at the pair-breaking
+        scale where z ~ 1. Irrelevant when v = 0.
+    y_max : float
+        Fugacity at which the integration is terminated. The flow is deep in the
+        unbound-vortex phase long before y reaches this, and Im[-1/eps] ~ 1/Im[eps]
+        is already negligible there, so stopping only avoids an overflow and a
+        stalled solve. Never reached for v = 0 at these temperatures.
 
     Returns
     -------
     Q_inv or (Q_inv, Re_epsilon, TKT)
     """
+    def _z(l, K0, v_val):
+        return min(2 * np.pi * K0 * np.exp(l) * v_val, z_max)
+
     def recursion_derivs(l, state, K0=0, v_val=0):
         K, y = state
-        z = 2 * np.pi * K0 * np.exp(l) * v_val
+        z = _z(l, K0, v_val)
         dK_dl = -4 * (np.pi**3) * (K**2) * (y**2)
         dy_dl = y * (2 - np.pi * K + 0.5 * z * (i1e(z) / i0e(z)))
         return [dK_dl, dy_dl]
 
+    def runaway_event(l, state, K0=0, v_val=0):
+        return state[1] - y_max
+    runaway_event.terminal = True
+    runaway_event.direction = 1
+
     def recursion_jac(l, state, K0=0, v_val=0):
         K, y = state
-        z = v_val * np.exp(l * np.log(max(2 * np.pi * K0, 1e-12)))
+        z = _z(l, K0, v_val)
         J00 = -8 * (np.pi**3) * K * (y**2)
         J01 = -8 * (np.pi**3) * (K**2) * y
         J10 = -np.pi * y
@@ -249,12 +282,14 @@ def ahns_2(
             kwargs = {
                 "t_span": (0, l_max),
                 "y0": [K_start, y_start],
-                "method": "BDF",
+                "method": method,
                 "args": (K_start, v),
+                "rtol": rtol,
+                "atol": atol,
+                "events": runaway_event,
             }
             if jacobian:
                 kwargs["jac"] = recursion_jac
-                kwargs["max_step"] = 0.01
 
             sol = solve_ivp(recursion_derivs, **kwargs)
             K_final = sol.y[0, -1]
@@ -445,6 +480,9 @@ class DielectricResult:
         Alias for im_eps.
     scale_factor : float
         Geometric coupling prefactor relating Delta(1/Q) to Im[-1/eps].
+    f02 : np.ndarray, optional
+        Measured frequency (Hz) of the dissipating higher mode, used to set the
+        AHNS drive frequency omega = 2 * pi * f02 instead of a hard-coded value.
     """
 
     channel: str
@@ -458,6 +496,7 @@ class DielectricResult:
     re_eps: np.ndarray
     im_eps: np.ndarray
     scale_factor: float = 1.0
+    f02: Optional[np.ndarray] = None
 
     @property
     def invQdiff(self) -> np.ndarray:
@@ -506,6 +545,7 @@ class DielectricResult:
             "im_eps": self.im_eps,
             "invQdiff": self.im_eps,
             "scale_factor": self.scale_factor,
+            "f02 (Hz)": self.f02,
         }
 
 
@@ -605,6 +645,14 @@ def calculate_dielectric_constant(
     with np.errstate(divide="ignore", invalid="ignore"):
         re_eps = rhosc / rhosc0
 
+    # Frequency of the dissipating higher mode (sets the AHNS drive frequency)
+    f02_raw = d.get("f02_cr (Hz)")
+    if f02_raw is None:
+        f02_raw = d.get("f02 (Hz)")
+    if f02_raw is None:
+        f02_raw = d.get("f02")
+    f02 = np.array(f02_raw, dtype=float) if f02_raw is not None else None
+
     # Imaginary part: dissipation of the higher mode (invQdiff)
     if "invQdiff" in d:
         invQdiff = np.array(d["invQdiff"])
@@ -617,14 +665,8 @@ def calculate_dielectric_constant(
             if f01_raw is None:
                 f01_raw = d.get("f01")
 
-            f02_raw = d.get("f02_cr (Hz)")
-            if f02_raw is None:
-                f02_raw = d.get("f02 (Hz)")
-            if f02_raw is None:
-                f02_raw = d.get("f02")
-
             f01d = np.array(f01_raw, dtype=float)
-            f02c = np.array(f02_raw, dtype=float)
+            f02c = np.array(f02, dtype=float)
             Q1d = np.array(d["Q1_dir"], dtype=float)
             Q2c = np.array(d["Q2_cr"], dtype=float)
 
@@ -657,6 +699,7 @@ def calculate_dielectric_constant(
         re_eps=re_eps,
         im_eps=invQdiff,
         scale_factor=scale_factor,
+        f02=f02,
     )
 
 
@@ -729,6 +772,8 @@ class AHNSFitResult:
     success: bool
     message: str
     cov: Optional[np.ndarray] = None
+    source_Tc: float = np.nan
+    source_n: int = -1
 
     def summary(self) -> str:
         """Return formatted summary table of AHNS fit results."""
@@ -774,6 +819,8 @@ class AHNSFitResult:
             "success": self.success,
             "message": self.message,
             "cov": self.cov,
+            "source_Tc": getattr(self, "source_Tc", np.nan),
+            "source_n": getattr(self, "source_n", -1),
         }
 
     def save(self, filepath: Union[str, Path]):
@@ -814,6 +861,8 @@ class AHNSFitResult:
             success=d["success"],
             message=d["message"],
             cov=d.get("cov", None),
+            source_Tc=d.get("source_Tc", np.nan),
+            source_n=d.get("source_n", -1),
         )
 
 
@@ -824,14 +873,21 @@ def fit_ahns(
     T_max: Optional[float] = None,
     p0: Optional[Dict[str, float]] = None,
     bounds: Optional[Dict[str, Tuple[float, float]]] = None,
-    omega: float = 2 * np.pi * 300,
+    omega: Optional[float] = None,
     a0: float = 1.5e-10,
     C: float = 0.1,
     weight_re: float = 1.0,
     weight_im: float = 10.0,
-    max_nfev: int = 150,
-    ftol: float = 1e-4,
-    xtol: float = 1e-4,
+    max_nfev: int = 400,
+    ftol: float = 1e-8,
+    xtol: float = 1e-8,
+    diff_step: float = 1e-3,
+    re_eps_max: float = 1.0,
+    window_frac: float = 0.15,
+    fit_v: bool = False,
+    multistart: bool = True,
+    starts: Optional[Tuple[Tuple[float, float], ...]] = None,
+    verbose: bool = False,
 ) -> AHNSFitResult:
     """
     Fit the AHNS dynamic scaling theory to experimental dielectric constant / dissipation data.
@@ -846,13 +902,17 @@ def fit_ahns(
         - 'dissipation': Fits dissipation peak Delta Q^-1 alone.
         - 'real': Fits real ratio rhosc / rhosc0 alone.
     T_min, T_max : float, optional
-        Temperature bounds for fitting. Defaults to active transition region [Tc - 0.012, Tc - 0.001].
+        Temperature bounds for fitting. If omitted, the window is taken from the
+        dissipation peak itself: it extends on each side until Delta Q^-1 has
+        fallen below ``window_frac`` of its peak value (see ``window_frac``).
     p0 : dict, optional
         Initial guesses for parameters: log10_D, y0, scale_factor, v.
     bounds : dict, optional
         Parameter bounds: (lower, upper) for each parameter.
-    omega : float
-        Acoustic angular frequency in rad/s (default 2 * pi * 300).
+    omega : float, optional
+        Acoustic angular frequency in rad/s. If omitted it is taken from the
+        measured higher-mode frequency ``dielectric.f02`` at the dissipation
+        peak, falling back to 2 * pi * 300 rad/s if that is unavailable.
     a0 : float
         Vortex core radius in meters (default 1.5e-10 m).
     C : float
@@ -862,9 +922,36 @@ def fit_ahns(
     weight_im : float
         Relative weight for dissipation residuals in joint mode (default 10.0).
     max_nfev : int
-        Maximum number of function evaluations (default 150).
+        Maximum number of function evaluations per start (default 400).
     ftol, xtol : float
-        Tolerance for termination (default 1e-4).
+        Tolerance for termination (default 1e-8).
+    diff_step : float
+        Relative step for the finite-difference Jacobian (default 1e-3).
+        ``ahns_2`` integrates an ODE per temperature point and is therefore only
+        smooth at the ~1e-5 level; scipy's default step (~1.5e-8) samples pure
+        solver noise and leaves the optimizer stranded at its initial guess.
+    re_eps_max : float
+        Physical upper bound on Re(eps^-1). Since eps >= 1, Re(eps^-1) cannot
+        exceed 1; points violating this (a sign that the rhosc0 normalisation is
+        off) are dropped from the real-part residual and counted in the warning.
+    window_frac : float
+        Fraction of the peak height defining the automatic fit window.
+    fit_v : bool
+        Whether to treat the drift parameter v as free (default False, i.e. held
+        at ``p0['v']``, normally 0). The drift term enters the flow as
+        0.5 * z * I1(z)/I0(z) with z growing exponentially in l, so any
+        appreciable v makes y grow like a double exponential; it is only usable
+        together with a proper AHNS velocity cutoff, which is not implemented
+        here. Every fit on this data drives v to ~0 with an uncertainty larger
+        than the value, so it is held fixed by default.
+    multistart : bool
+        If True, repeat the fit from several (log10_D, y0) starting points and
+        keep the best. The AHNS cost surface has a broad D-independent plateau,
+        so a single start is unreliable.
+    starts : tuple of (log10_D, y0), optional
+        Explicit multistart grid. Defaults to a spread over the useful range.
+    verbose : bool
+        Print per-start convergence information.
 
     Returns
     -------
@@ -877,23 +964,46 @@ def fit_ahns(
     re_eps = dielectric.re_eps
     im_eps = dielectric.im_eps
 
-    # Auto-detect fit window around dissipation peak if not provided
-    if T_min is None or T_max is None:
-        valid_q = np.isfinite(im_eps) & (rhosc2D_0 > 0) & (im_eps > 0)
-        if np.any(valid_q):
-            T_valid = T[valid_q]
-            q_valid = im_eps[valid_q]
-            peak_idx = np.nanargmax(q_valid)
-            T_peak = float(T_valid[peak_idx])
-            if T_min is None:
-                T_min = T_peak - 0.005
-            if T_max is None:
-                T_max = T_peak + 0.004
-        else:
-            if T_min is None:
-                T_min = Tc - 0.020
-            if T_max is None:
-                T_max = Tc - 0.003
+    valid_q = np.isfinite(im_eps) & (rhosc2D_0 > 0) & (im_eps > 0)
+    T_peak = None
+    if np.any(valid_q):
+        T_valid = T[valid_q]
+        q_valid = im_eps[valid_q]
+        order = np.argsort(T_valid)
+        T_valid, q_valid = T_valid[order], q_valid[order]
+        peak_idx = int(np.nanargmax(q_valid))
+        T_peak = float(T_valid[peak_idx])
+
+    # Drive frequency from the measured higher-mode resonance
+    if omega is None:
+        f02 = getattr(dielectric, "f02", None)
+        f_drive = None
+        if f02 is not None:
+            f02 = np.asarray(f02, dtype=float)
+            near = np.isfinite(f02) & (f02 > 0)
+            if T_peak is not None:
+                near &= np.abs(T - T_peak) <= 0.005
+            if np.any(near):
+                f_drive = float(np.median(f02[near]))
+        omega = 2 * np.pi * (f_drive if f_drive else 300.0)
+
+    # Auto-detect fit window from the width of the dissipation peak itself
+    if (T_min is None or T_max is None) and T_peak is not None:
+        thresh = window_frac * q_valid[peak_idx]
+        lo = peak_idx
+        while lo > 0 and q_valid[lo] >= thresh:
+            lo -= 1
+        hi = peak_idx
+        while hi < len(q_valid) - 1 and q_valid[hi] >= thresh:
+            hi += 1
+        if T_min is None:
+            T_min = float(T_valid[lo])
+        if T_max is None:
+            T_max = float(T_valid[hi])
+    if T_min is None:
+        T_min = Tc - 0.020
+    if T_max is None:
+        T_max = Tc - 0.003
 
     mask = (
         (T >= T_min)
@@ -903,14 +1013,36 @@ def fit_ahns(
         & np.isfinite(im_eps)
     )
 
-    T_fit = T[mask]
-    rho_fit = rhosc2D_0[mask]
-    re_fit = re_eps[mask]
-    im_fit = im_eps[mask]
+    order = np.argsort(T[mask])
+    T_fit = T[mask][order]
+    rho_fit = rhosc2D_0[mask][order]
+    re_fit = re_eps[mask][order]
+    im_fit = im_eps[mask][order]
 
     if len(T_fit) < 4:
         raise ValueError(
             f"Not enough valid data points in temperature range [{T_min:.4f}, {T_max:.4f}] K (found {len(T_fit)})."
+        )
+
+    # Physical sanity guard: eps >= 1 implies Re(eps^-1) <= 1. Points above that
+    # bound indicate a mis-normalised rhosc0 and cannot be described by the model,
+    # so they are excluded from the real-part residual.
+    re_ok = (re_fit > 0.0) & (re_fit <= re_eps_max)
+    n_bad = int(np.sum(~re_ok))
+    if n_bad:
+        import warnings
+
+        warnings.warn(
+            f"{dielectric.channel}: {n_bad}/{len(re_fit)} points have unphysical "
+            f"Re(eps^-1) outside (0, {re_eps_max}] (max {np.nanmax(re_fit):.3f}); "
+            "excluded from the real-part residual. Check the rhosc0 normalisation.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    if mode == "real" and not np.any(re_ok):
+        raise ValueError(
+            f"{dielectric.channel}: no physical Re(eps^-1) points in "
+            f"[{T_min:.4f}, {T_max:.4f}] K; cannot fit in 'real' mode."
         )
 
     # Initial guesses
@@ -925,27 +1057,33 @@ def fit_ahns(
 
     # Parameter bounds
     default_bounds = {
-        "log10_D": (-16.0, -9.0),
+        "log10_D": (-18.0, -6.0),
         "y0": (0.001, 1.0),
         "scale_factor": (0.001, 5.0),
-        "v": (0.0, 1.0),
+        # v is held fixed unless fit_v=True; the upper bound is deliberately small
+        # because the flow has no velocity cutoff (see fit_v and ahns_2's z_max).
+        "v": (0.0, 1e-3),
     }
     if bounds is not None:
         default_bounds.update(bounds)
 
-    param_names = ["log10_D", "y0", "scale_factor", "v"]
-    p_start = [init_p[k] for k in param_names]
+    param_names = ["log10_D", "y0", "scale_factor"] + (["v"] if fit_v else [])
+    v_fixed = float(np.clip(init_p["v"], *default_bounds["v"]))
     lower_b = [default_bounds[k][0] for k in param_names]
     upper_b = [default_bounds[k][1] for k in param_names]
 
-    def residuals(p):
-        logD, y0_val, scale_val, v_val = p
-        D_val = 10.0**logD
-        q_inv, eps_re_arr, _ = ahns_2(
+    def unpack(p):
+        logD, y0_val, scale_val = p[0], p[1], p[2]
+        v_val = p[3] if fit_v else v_fixed
+        return logD, y0_val, scale_val, v_val
+
+    def model(p):
+        logD, y0_val, scale_val, v_val = unpack(p)
+        q_inv, eps_re_arr, tkt = ahns_2(
             T_fit,
             rho_fit,
             omega=omega,
-            D=D_val,
+            D=10.0**logD,
             a0=a0,
             y0=y0_val,
             scale_factor=scale_val,
@@ -953,10 +1091,13 @@ def fit_ahns(
             C=C,
             return_full=True,
         )
+        eps_re_inv = np.where(np.isfinite(eps_re_arr) & (eps_re_arr > 0), 1.0 / eps_re_arr, 0.0)
+        return q_inv, eps_re_inv, tkt
 
-        eps_re_inv_arr = np.where(np.isfinite(eps_re_arr) & (eps_re_arr > 0), 1.0 / eps_re_arr, 0.0)
+    def residuals(p):
+        q_inv, eps_re_inv, _ = model(p)
         res_im = (q_inv - im_fit) * weight_im
-        res_re = (eps_re_inv_arr - re_fit) * weight_re
+        res_re = np.where(re_ok, (eps_re_inv - re_fit) * weight_re, 0.0)
 
         res_im = np.nan_to_num(res_im, nan=1e2, posinf=1e2, neginf=-1e2)
         res_re = np.nan_to_num(res_re, nan=1e2, posinf=1e2, neginf=-1e2)
@@ -970,22 +1111,58 @@ def fit_ahns(
         else:
             raise ValueError(f"Unknown mode: {mode}. Choose 'joint', 'dissipation', or 'real'.")
 
-    opt_res = least_squares(
-        residuals,
-        p_start,
-        bounds=(lower_b, upper_b),
-        max_nfev=max_nfev,
-        ftol=ftol,
-        xtol=xtol,
-        method="trf",
-    )
+    if starts is not None:
+        start_grid = [(float(a), float(b)) for a, b in starts]
+    elif multistart:
+        start_grid = [
+            (logD, y0v)
+            for logD in (-17.0, -14.0, -11.0)
+            for y0v in (0.02, 0.10)
+        ]
+    else:
+        start_grid = [(init_p["log10_D"], init_p["y0"])]
 
-    opt_logD, opt_y0, opt_scale, opt_v = opt_res.x
+    opt_res = None
+    for logD0, y00 in start_grid:
+        p_start = [
+            float(np.clip(logD0, lower_b[0], upper_b[0])),
+            float(np.clip(y00, lower_b[1], upper_b[1])),
+            float(np.clip(init_p["scale_factor"], lower_b[2], upper_b[2])),
+        ]
+        if fit_v:
+            p_start.append(float(np.clip(init_p["v"], lower_b[3], upper_b[3])))
+        try:
+            trial = least_squares(
+                residuals,
+                p_start,
+                bounds=(lower_b, upper_b),
+                max_nfev=max_nfev,
+                ftol=ftol,
+                xtol=xtol,
+                diff_step=diff_step,
+                method="trf",
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            if verbose:
+                print(f"  start (log10_D={logD0}, y0={y00}) failed: {exc}")
+            continue
+        if verbose:
+            print(
+                f"  start (log10_D={logD0:.1f}, y0={y00:.3f}) -> cost={trial.cost:.6g} "
+                f"log10_D={trial.x[0]:.2f} y0={trial.x[1]:.4f}"
+            )
+        if opt_res is None or trial.cost < opt_res.cost:
+            opt_res = trial
+
+    if opt_res is None:
+        raise RuntimeError(f"{dielectric.channel}: all AHNS fit starts failed.")
+
+    opt_logD, opt_y0, opt_scale, opt_v = unpack(opt_res.x)
     opt_D = float(10.0**opt_logD)
 
     # Calculate parameter uncertainties from Jacobian covariance
     n_pts = len(opt_res.fun)
-    n_pars = len(p_start)
+    n_pars = len(opt_res.x)
     dof = max(n_pts - n_pars, 1)
     s_sq = 2.0 * opt_res.cost / dof
 
@@ -1002,30 +1179,25 @@ def fit_ahns(
     D_err = float(opt_D * np.log(10.0) * logD_err) if np.isfinite(logD_err) else np.nan
     y0_err = float(errors[1]) if np.isfinite(errors[1]) else np.nan
     scale_err = float(errors[2]) if np.isfinite(errors[2]) else np.nan
-    v_err = float(errors[3]) if np.isfinite(errors[3]) else np.nan
+    v_err = float(errors[3]) if (fit_v and np.isfinite(errors[3])) else np.nan
 
     # Evaluate best fit on data grid
-    q_inv_theo, eps_re_theo_arr, tkt_val = ahns_2(
-        T_fit,
-        rho_fit,
-        omega=omega,
-        D=opt_D,
-        a0=a0,
-        y0=opt_y0,
-        scale_factor=opt_scale,
-        v=opt_v,
-        C=C,
-        return_full=True,
-    )
-    eps_re_theo = 1.0 / eps_re_theo_arr
+    q_inv_theo, eps_re_theo, tkt_val = model(opt_res.x)
 
     # Goodness of fit
     chisq = float(2.0 * opt_res.cost)
     redchi = float(chisq / dof)
 
-    # R^2 for dissipation or joint
-    total_var = np.sum((im_fit - np.mean(im_fit)) ** 2)
-    residual_var = np.sum((q_inv_theo - im_fit) ** 2)
+    # R^2 against whichever observable the fit actually targeted
+    if mode == "real":
+        y_obs, y_mod = re_fit[re_ok], eps_re_theo[re_ok]
+    elif mode == "joint":
+        y_obs = np.concatenate([im_fit, re_fit[re_ok]])
+        y_mod = np.concatenate([q_inv_theo, eps_re_theo[re_ok]])
+    else:
+        y_obs, y_mod = im_fit, q_inv_theo
+    total_var = float(np.sum((y_obs - np.mean(y_obs)) ** 2))
+    residual_var = float(np.sum((y_mod - y_obs) ** 2))
     r_squared = float(1.0 - residual_var / total_var) if total_var > 0 else np.nan
 
     return AHNSFitResult(
@@ -1051,7 +1223,71 @@ def fit_ahns(
         success=bool(opt_res.success),
         message=str(opt_res.message),
         cov=cov,
+        source_Tc=float(Tc),
+        source_n=int(len(T)),
     )
+
+
+def load_or_fit_ahns(
+    dielectric: DielectricResult,
+    save_path: Union[str, Path],
+    mode: str = "joint",
+    refit: bool = False,
+    save: bool = True,
+    **fit_kwargs: Any,
+) -> AHNSFitResult:
+    """
+    Load a cached AHNS fit, but only if it was produced from *this* dielectric data.
+
+    A cached ``.sav`` produced from a differently processed dataset (a different
+    ``zero_k_method``, a different T_lambda, a different number of points) is a
+    fit to data other than what will be plotted, so it is silently refitted
+    instead of being trusted.
+
+    Parameters
+    ----------
+    dielectric : DielectricResult
+        The data to fit / validate the cache against.
+    save_path : str or Path
+        Cache location.
+    mode : {'joint', 'dissipation', 'real'}
+        Fitting objective.
+    refit : bool
+        Force a refit even if a matching cache exists.
+    save : bool
+        Write the result back to ``save_path``.
+    **fit_kwargs
+        Forwarded to :func:`fit_ahns`.
+
+    Returns
+    -------
+    AHNSFitResult
+    """
+    p = Path(save_path)
+    if not refit and p.exists():
+        try:
+            cached = AHNSFitResult.load(p)
+        except Exception:
+            cached = None
+        if cached is not None:
+            stale = (
+                cached.mode != mode
+                or not np.isfinite(cached.source_Tc)
+                or abs(cached.source_Tc - dielectric.Tc) > 1e-9
+                or cached.source_n != len(dielectric.T)
+            )
+            if not stale:
+                return cached
+            print(
+                f"{dielectric.channel}: cached AHNS fit does not match the current data "
+                f"(cached T_lambda={cached.source_Tc:.5f} K / n={cached.source_n} vs "
+                f"{dielectric.Tc:.5f} K / n={len(dielectric.T)}); refitting."
+            )
+
+    fit_res = fit_ahns(dielectric, mode=mode, **fit_kwargs)
+    if save:
+        fit_res.save(p)
+    return fit_res
 
 
 def run_ahns_fits(
@@ -1059,6 +1295,8 @@ def run_ahns_fits(
     mode: str = "joint",
     save_fits: bool = True,
     print_summaries: bool = True,
+    dielectrics: Optional[Dict[str, DielectricResult]] = None,
+    **fit_kwargs: Any,
 ) -> Dict[str, AHNSFitResult]:
     """
     Run AHNS dynamic scaling fits for specified nanochannels and optionally save results.
@@ -1073,6 +1311,12 @@ def run_ahns_fits(
         If True, saves fitted parameters to data/processed/AHNS_fit_{ch}.sav.
     print_summaries : bool
         If True, prints fit summary tables.
+    dielectrics : dict of {channel: DielectricResult}, optional
+        Pre-computed dielectric results to fit. Pass the same objects that will
+        be plotted; otherwise the fit is built from the cached ``.npy`` summary,
+        which may have been processed differently from the plotted data.
+    **fit_kwargs
+        Extra keyword arguments forwarded to :func:`fit_ahns`.
 
     Returns
     -------
@@ -1080,8 +1324,11 @@ def run_ahns_fits(
     """
     results = {}
     for ch in channels:
-        dielectric = calculate_dielectric_constant(ch)
-        fit_res = fit_ahns(dielectric, mode=mode)
+        if dielectrics is not None and ch in dielectrics:
+            dielectric = dielectrics[ch]
+        else:
+            dielectric = calculate_dielectric_constant(ch)
+        fit_res = fit_ahns(dielectric, mode=mode, **fit_kwargs)
         results[ch] = fit_res
 
         if print_summaries:

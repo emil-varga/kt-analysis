@@ -15,7 +15,8 @@ Analysis and theoretical modeling of the Kosterlitz-Thouless (KT) superfluid tra
   - [4. Spectral Response Heatmaps (`heatmap.py`)](#4-spectral-response-heatmaps-heatmappy)
   - [5. Data Analysis & AHNS Dynamic Scaling (`kt_plots.py`)](#5-data-analysis--ahns-dynamic-scaling-kt_plotspy)
   - [6. Renormalization Group Theoretical Model (`rg_model.py`)](#6-renormalization-group-theoretical-model-rg_modelpy)
-  - [7. Interactive Notebooks (`notebooks/publication_plots.ipynb`)](#7-interactive-notebooks-notebookspublication_plotsipynb)
+  - [7. Vortex-Loop RG & Dimensional Crossover (`loop_rg.py`)](#7-vortex-loop-rg--dimensional-crossover-loop_rgpy)
+  - [8. Interactive Notebooks (`notebooks/publication_plots.ipynb`)](#8-interactive-notebooks-notebookspublication_plotsipynb)
 - [Data Pipeline & Workflow](#data-pipeline--workflow)
 - [Directory Layout](#directory-layout)
 - [Installation & Quickstart](#installation--quickstart)
@@ -80,6 +81,7 @@ kt-analysis/
 │       ├── channel_20nm.py     # 20 nm nanochannel raw data extraction pipeline
 │       ├── heatmap.py          # 2D frequency-temperature response heatmaps
 │       ├── kt_plots.py         # Superfluid density, AHNS fits & publication figures
+│       ├── loop_rg.py         # Williams 3D vortex-loop RG & 3D->2D crossover
 │       └── rg_model.py         # Renormalization group differential equations & theory
 └── KT_data/                    # (Ignored) Raw lock-in sweep data (~6.6 GB)
 ```
@@ -164,7 +166,27 @@ kt-analysis/
 
 ---
 
-### 7. Interactive Notebooks (`notebooks/publication_plots.ipynb`)
+### 7. Vortex-Loop RG & Dimensional Crossover (`loop_rg.py`)
+- **Module**: `src/kt_analysis/loop_rg.py`
+- **Purpose**: Implements Williams' three-dimensional vortex-loop renormalization group for bulk $^4$He and its crossover to two-dimensional Kosterlitz-Thouless physics at the channel height. Where `rg_model.py` starts from the 2D pair equations, this module starts from 3D loops and *derives* the 2D coupling handed to them.
+- **Equations** (Williams, [arXiv:cond-mat/9807338](https://arxiv.org/abs/cond-mat/9807338)), with $l = \ln(a/a_0)$:
+  $$\frac{d(1/K_r)}{dl} = \frac{4\pi^3}{3} e^{7l} y, \qquad
+    \frac{d(U/k_BT)}{dl} = \pi^2 K_r \left(\ln\frac{a}{a_c} + 1\right) e^{l}$$
+  with $y = e^{-U/k_BT}$, $a_c/a = (K_r a/a_0)^\theta$, $K_r = \hbar^2 \rho_s a_0 / m^2 k_B T$, and the published constants $a_0 = 2.5$ Å, $C = 1.03$, $\theta = 0.594$. The correlation length is $\xi = a_0/K_r$.
+- **Key Functions**:
+  - `loop_fixed_point(theta)`: solves $\pi^2 D_o (1 - \theta \ln D_o) = 6$, the 3D analogue of the universal jump; returns $D_o = 0.390$.
+  - `bulk_superfluid_density(T)` / `correlation_length(T)`: renormalized bulk $\rho_s$ and $\xi$.
+  - `confined_coupling(T, Dc_nm)`: the 2D areal coupling handed over at the wall, $K_{2D} = K_r(l_D)e^{l_D}$ with $l_D = \ln(D_c/a_0)$.
+  - `confinement_enhancement(T, Dc_nm)`: $\rho_s(D_c)/\rho_s^{\text{bulk}}$, the superfluid density the channel retains because the loop flow is cut off at the wall.
+  - `TKT_crossover(Dc_nm, roton_gap)`: $T_{\text{KT}}$ from $K_{2D} = 2/\pi$, optionally after subtracting the 2D surface rotons.
+  - `reduced_TKT_curve(Dc_nm)`: $t = (T_\lambda - T_{\text{KT}})/T_\lambda$ vs confinement, for the Figure 4 comparison.
+- **Calibration**: a single bare-coupling amplitude `KAPPA_DEFAULT` ($K_o(T) = \kappa/T$) is fixed by requiring $T_\lambda = 2.172$ K; everything else uses Williams' published constants. `calibrate_kappa()` recomputes it (~10 s).
+- **Validation** (`tests/test_loop_rg.py`): reproduces $D_o = 0.390$, $\rho_s \sim t^{0.662}$ (accepted $0.6705$), and $\rho_s = 16.6$ / $3.55$ kg m$^{-3}$ at $t = 10^{-2}$ / $10^{-3}$ (measured $\approx 15$ / $3.2$).
+- **Caveat**: the confinement cutoff only matters once $\xi(T) \gtrsim D_c$, i.e. within $\sim 5$-$15$ mK of $T_\lambda$; for $T_\lambda - T > 20$ mK it leaves $\rho_s$ unchanged to better than $0.5\%$. It therefore does **not** account for the $\mathrm{Re}(\epsilon^{-1}) > 1$ offset seen in the dielectric analysis, which is instead sensitive to the roton prefactor.
+
+---
+
+### 8. Interactive Notebooks (`notebooks/publication_plots.ipynb`)
 - **Notebook**: `notebooks/publication_plots.ipynb`
 - **Purpose**: Unified interactive Jupyter notebook providing the complete analysis workflow: 2D spectral heatmaps, channel superfluid densities ($\rho_{sb}$, $\rho_{sc}$), complex dielectric constant calculation and AHNS dynamic scaling fits, publication figures 2, 3, and 4, and equilibrium checks with interactive `%matplotlib widget` figures.
 

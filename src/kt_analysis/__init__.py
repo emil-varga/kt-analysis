@@ -4,7 +4,7 @@ kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid h
 
 from typing import TYPE_CHECKING
 
-from kt_analysis import ahns, config, fitting, kt_plots, rg_model, superfluid_density
+from kt_analysis import ahns, config, fitting, kt_plots, loop_rg, rg_model, superfluid_density
 from kt_analysis.fitting import (
     FitResult,
     FitResults,
@@ -32,6 +32,17 @@ from kt_analysis.ahns import (
 from kt_analysis.kt_plots import (
     plot_dielectric_constant,
     plot_dielectric_summary,
+)
+from kt_analysis.loop_rg import (
+    LoopFlow,
+    TKT_crossover,
+    bulk_superfluid_density,
+    confinement_enhancement,
+    correlation_length,
+    lambda_temperature,
+    loop_fixed_point,
+    loop_flow,
+    reduced_TKT_curve,
 )
 
 if TYPE_CHECKING:
