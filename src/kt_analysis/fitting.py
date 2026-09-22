@@ -440,7 +440,7 @@ class FitResult:
 
     def save(self, path: str | Path, include_pressure: bool = False) -> None:
         """Save results dictionary to a .npy file."""
-        np.save(path, self.to_dict(include_pressure=include_pressure))
+        np.save(path, [self.to_dict(include_pressure=include_pressure)])
 
     @classmethod
     def load(cls, path: str | Path) -> FitResult:
@@ -669,14 +669,50 @@ def process_confinement(
         f01_init, f02_init = f02_init, f01_init
 
     p_double = model_double.make_params(
-        f01=dict(value=f01_init, min=fmin, max=f_max),
-        f02=dict(value=f02_init, min=fmin, max=f_max),
-        gamma1=dict(value=1.5, min=0.1, max=500.0),
-        gamma2=dict(value=1.5, min=0.1, max=500.0),
-        A1_d=0.01, A2_d=0.01, phi1_d=0, phi2_d=0, a1_d=0, b1_d=0, c1_d=0, a2_d=0, b2_d=0, c2_d=0,
-        A3_d=0.01, A4_d=0.01, phi3_d=0, phi4_d=0, a3_d=0, b3_d=0, c3_d=0, a4_d=0, b4_d=0, c4_d=0,
-        A1_c=0.03, A2_c=0.03, phi1_c=0, phi2_c=0, a1_c=0, b1_c=0, c1_c=0, a2_c=0, b2_c=0, c2_c=0,
-        A3_c=0.02, A4_c=-0.02, phi3_c=0, phi4_c=0, a3_c=0, b3_c=0, c3_c=0, a4_c=0, b4_c=0, c4_c=0,
+        f01={"value": f01_init, "min": fmin, "max": f_max},
+        f02={"value": f02_init, "min": fmin, "max": f_max},
+        gamma1={"value": 1.5, "min": 0.1, "max": 500.0},
+        gamma2={"value": 1.5, "min": 0.1, "max": 500.0},
+        A1_d=0.01,
+        A2_d=0.01,
+        phi1_d=0,
+        phi2_d=0,
+        a1_d=0,
+        b1_d=0,
+        c1_d=0,
+        a2_d=0,
+        b2_d=0,
+        c2_d=0,
+        A3_d=0.01,
+        A4_d=0.01,
+        phi3_d=0,
+        phi4_d=0,
+        a3_d=0,
+        b3_d=0,
+        c3_d=0,
+        a4_d=0,
+        b4_d=0,
+        c4_d=0,
+        A1_c=0.03,
+        A2_c=0.03,
+        phi1_c=0,
+        phi2_c=0,
+        a1_c=0,
+        b1_c=0,
+        c1_c=0,
+        a2_c=0,
+        b2_c=0,
+        c2_c=0,
+        A3_c=0.02,
+        A4_c=-0.02,
+        phi3_c=0,
+        phi4_c=0,
+        a3_c=0,
+        b3_c=0,
+        c3_c=0,
+        a4_c=0,
+        b4_c=0,
+        c4_c=0,
     )
 
     f1_tracked = float(f01_init)
@@ -774,8 +810,22 @@ def process_confinement(
         # Select candidate for single Lorentzian initial guess:
         # Pick mode from res_double closest to f1_tracked, falling back to f1_tracked
         cands = [
-            (p_d["f01"].value, p_d["gamma1"].value, p_d["A1_d"].value, p_d["phi1_d"].value, p_d["A1_c"].value, p_d["phi1_c"].value),
-            (p_d["f02"].value, p_d["gamma2"].value, p_d["A2_d"].value, p_d["phi2_d"].value, p_d["A2_c"].value, p_d["phi2_c"].value),
+            (
+                p_d["f01"].value,
+                p_d["gamma1"].value,
+                p_d["A1_d"].value,
+                p_d["phi1_d"].value,
+                p_d["A1_c"].value,
+                p_d["phi1_c"].value,
+            ),
+            (
+                p_d["f02"].value,
+                p_d["gamma2"].value,
+                p_d["A2_d"].value,
+                p_d["phi2_d"].value,
+                p_d["A2_c"].value,
+                p_d["phi2_c"].value,
+            ),
         ]
         valid_cands = [c for c in cands if (fmin < c[0] <= f_max and c[1] > 0.1)]
         if valid_cands:
@@ -910,4 +960,3 @@ def process_confinement(
         Q1_cr=Q1_np.copy(),
         Q2_cr=Q2_np.copy(),
     )
-
