@@ -12,6 +12,7 @@ wheels/
 
 # Large raw datasets and archives
 KT_data/
+KT_data_all/
 KT_data.zip
 zenodo_dataset.zip
 

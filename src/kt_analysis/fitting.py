@@ -9,25 +9,14 @@ Includes:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
+from warnings import warn
 
 import numpy as np
-
-try:
-    from lmfit import Model, Parameters
-except ImportError:
-    Model = None
-    Parameters = None
-
-try:
-    from tqdm import tqdm
-except ImportError:
-
-    def tqdm(iterable, *args, **kwargs):
-        return iterable
-
+from lmfit import Model
 
 from kt_analysis.config import get_raw_data_path
 
@@ -403,7 +392,7 @@ class FitResult:
             Q2_cr=np.concatenate([r.Q2_cr for r in res_list]),
         )
 
-    def to_dict(self, include_pressure: bool = False) -> dict[str, np.ndarray]:
+    def to_dict(self, include_pressure: bool = True) -> dict[str, np.ndarray]:
         """Convert to publication-standard dictionary format for .npy storage."""
         d = {
             "T (K)": self.T,
@@ -423,22 +412,21 @@ class FitResult:
     @classmethod
     def from_dict(cls, d: dict) -> FitResult:
         """Construct a FitResult from a dictionary of processed arrays."""
-        T = np.asarray(d.get("T (K)", d.get("T", [])))
-        P = np.asarray(d.get("pressure (Torr)", d.get("P", np.zeros_like(T))))
+
         return cls(
-            T=T,
-            P=P,
-            f01_dir=np.asarray(d.get("f01_dir (Hz)", d.get("f01_dir", []))),
-            f02_dir=np.asarray(d.get("f02_dir (Hz)", d.get("f02_dir", []))),
-            f01_cr=np.asarray(d.get("f01_cr (Hz)", d.get("f01_cr", []))),
-            f02_cr=np.asarray(d.get("f02_cr (Hz)", d.get("f02_cr", []))),
-            Q1_dir=np.asarray(d.get("Q1_dir", [])),
-            Q2_dir=np.asarray(d.get("Q2_dir", [])),
-            Q1_cr=np.asarray(d.get("Q1_cr", [])),
-            Q2_cr=np.asarray(d.get("Q2_cr", [])),
+            T=np.asarray(d["T (K)"]),
+            P=np.asarray(d["pressure (Torr)"]),
+            f01_dir=np.asarray(d["f01_dir (Hz)"]),
+            f02_dir=np.asarray(d["f02_dir (Hz)"]),
+            f01_cr=np.asarray(d["f01_cr (Hz)"]),
+            f02_cr=np.asarray(d["f02_cr (Hz)"]),
+            Q1_dir=np.asarray(d["Q1_dir"]),
+            Q2_dir=np.asarray(d["Q2_dir"]),
+            Q1_cr=np.asarray(d["Q1_cr"]),
+            Q2_cr=np.asarray(d["Q2_cr"]),
         )
 
-    def save(self, path: str | Path, include_pressure: bool = False) -> None:
+    def save(self, path: str | Path, include_pressure: bool = True) -> None:
         """Save results dictionary to a .npy file."""
         np.save(path, [self.to_dict(include_pressure=include_pressure)])
 
@@ -449,20 +437,18 @@ class FitResult:
         return cls.from_dict(d)
 
 
-# Alias for convenience
-FitResults = FitResult
-
 # --- Data-Driven Mode Selection & Unified Confinement Processing ---
 
 
 def evaluate_mode_selection(
     res_double: Any,
     res_single: Any,
-    fcut: float | None = None,
+    fmax: float = 2000.0,
     fmin: float = 10.0,
     bic_threshold: float = -10.0,
-    q_min: float = 1.5,
+    q_min: float = 1,
     check_rayleigh: bool = False,
+    check_separation: bool = False,
 ) -> tuple[int, Any]:
     """
     Determine whether data supports a double-peak vs single-peak resonance
@@ -474,8 +460,8 @@ def evaluate_mode_selection(
         Fit result from joint_double_lorentzFit_bg.
     res_single : ModelResult
         Fit result from joint_single_lorentzFit_bg.
-    fcut : float or None
-        Maximum allowed frequency cutoff.
+    fmax : float
+        Maximum allowed frequency.
     fmin : float
         Minimum allowed frequency cutoff. Default is 10.0 Hz.
     bic_threshold : float
@@ -485,6 +471,9 @@ def evaluate_mode_selection(
     check_rayleigh : bool
         If True, requires peak separation |f02 - f01| >= 0.5 * (gamma1 + gamma2).
         Default is False, allowing modes with differing Q-factors to overlap.
+    check_separation : bool
+        If True, requires peak separation |f02 - f01| >= 2.0.
+        Default is False.
 
     Returns
     -------
@@ -500,17 +489,19 @@ def evaluate_mode_selection(
     g2 = res_double.params["gamma2"].value
 
     if f1 > f2:
+        warn("Incorrectly ordered frequencies in double-Lorentzian fit; swapping f01 and f02.")
         f1, f2 = f2, f1
         g1, g2 = g2, g1
 
-    f_max = fcut if fcut is not None else 2000.0
-
-    in_bounds = (fmin <= f1 <= f_max) and (fmin <= f2 <= f_max)
+    in_bounds = (fmin <= f1 <= fmax) and (fmin <= f2 <= fmax)
     positive_linewidth = (g1 > 0.1) and (g2 > 0.1)
     q1 = f1 / max(1e-3, g1)
     q2 = f2 / max(1e-3, g2)
     underdamped = (q1 >= q_min) and (q2 >= q_min)
-    separated = abs(f2 - f1) > 2.0
+    if check_separation:
+        separated = abs(f2 - f1) > 2.0
+    else:
+        separated = True
 
     if check_rayleigh:
         rayleigh_ok = abs(f2 - f1) >= 0.5 * (g1 + g2)
@@ -571,13 +562,13 @@ def discover_and_sort_sweeps(
     if not files:
         raise FileNotFoundError(f"No .npy files found for {confinement_or_paths}")
 
-    unique_files = list(dict.fromkeys(files))
+    unique_files = list(set(files))
 
     t_files: list[tuple[float, Path]] = []
     for f in unique_files:
         d = np.load(f, allow_pickle=True).item()
-        R = d.get("TTRG_B (ohm)", 0.0)
-        T = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
+        R = d["TTRG_B (ohm)"]
+        T = RtoT(R) if (recalT and R > 0) else d["TTRG_B (K)"]
         t_files.append((float(T), f))
 
     t_files.sort(key=lambda x: x[0], reverse=not ascending)
@@ -621,8 +612,8 @@ def process_confinement(
         Initial resonance frequency estimate (Hz) for mode 2 at the lowest temperature.
     N : int
         Number of sweeps to average together.
-    fcut : float or None
-        Frequency cutoff filter (Hz).
+    fmax : float
+        Maximum allowed frequency (Hz).
     fmin : float
         Minimum frequency cutoff (Hz). Default is 10.0 Hz.
     bic_threshold : float
@@ -645,11 +636,6 @@ def process_confinement(
     FitResult
         Fitted resonance frequencies, Q-factors, temperatures, and pressures across sweeps.
     """
-    if Model is None or Parameters is None:
-        raise ImportError(
-            "The 'lmfit' package is required for resonance fitting. "
-            "Please install it using 'uv add lmfit' or 'pip install lmfit'."
-        )
 
     files, _ = discover_and_sort_sweeps(confinement, recalT=recalT, ascending=ascending)
 
@@ -663,7 +649,7 @@ def process_confinement(
     Q1_arr = []
     Q2_arr = []
 
-    f_max = fcut if fcut is not None else 2000.0
+    f_max = fmax
 
     if f01_init > f02_init:
         f01_init, f02_init = f02_init, f01_init

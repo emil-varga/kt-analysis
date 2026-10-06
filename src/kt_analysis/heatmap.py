@@ -11,21 +11,14 @@ and processed 2D heatmap datasets in .npy format.
 import argparse
 import importlib
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 # if os.environ.get("DISPLAY") is None:
 #     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-
-try:
-    from tqdm import tqdm
-except ImportError:
-
-    def tqdm(iterable, *args, **kwargs):
-        return iterable
-
 
 from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
 from kt_analysis.fitting import FitResult, RtoT, discover_and_sort_sweeps
@@ -278,7 +271,13 @@ def generate_heatmap(
         f_end = float(cfg["fcut"])
 
         # Check sweep boundaries across representative files
-        for sample_file in [files[0], files[len(files) // 4], files[len(files) // 2], files[3 * len(files) // 4], files[-1]]:
+        for sample_file in [
+            files[0],
+            files[len(files) // 4],
+            files[len(files) // 2],
+            files[3 * len(files) // 4],
+            files[-1],
+        ]:
             f_check = np.load(sample_file, allow_pickle=True).item()["f (Hz)"]
             f_end = min(f_end, float(f_check[-1]))
 
@@ -290,7 +289,7 @@ def generate_heatmap(
 
         Ts = []
         Ps = []
-   
+
         count = 0
         ydir_xs = np.zeros_like(f_common)
         ydir_ys = np.zeros_like(f_common)
@@ -359,7 +358,6 @@ def generate_heatmap(
             direct_signal.append(yd_z)
             cross_signal.append(xc_z)
 
-
         direct_signal = np.array(direct_signal)
         cross_signal = np.array(cross_signal)
         Ps = np.array(Ps)
@@ -378,7 +376,7 @@ def generate_heatmap(
                 "f (Hz)": f_common,
                 "direct (V)": direct_signal,
                 "cross (V)": cross_signal,
-                "channel": channel_key
+                "channel": channel_key,
             }
             np.save(data_path, heatmap_data)
             print(f"Saved processed heatmap data to: {data_path}")
@@ -479,8 +477,8 @@ def generate_heatmap(
             m_f02_c = (T_fit <= tmax_1) & ~np.isnan(f02_c)
 
             if min_f0 is not None:
-                m_f01_d &= (f01_d >= min_f0)
-                m_f01_c &= (f01_c >= min_f0)
+                m_f01_d &= f01_d >= min_f0
+                m_f01_c &= f01_c >= min_f0
 
             if channel_key == "20nm":
                 # Reject spurious lock-in line pickup artifact near 1213 Hz above 2.16 K
@@ -604,9 +602,7 @@ def generate_all_heatmaps(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Generate 2D acoustic response frequency vs temperature heatmaps."
-    )
+    parser = argparse.ArgumentParser(description="Generate 2D acoustic response frequency vs temperature heatmaps.")
     parser.add_argument(
         "--channel",
         choices=["10nm", "15nm", "20nm", "all"],
