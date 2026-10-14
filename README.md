@@ -111,7 +111,7 @@ kt-analysis/
   - `lorentzFit_nobg(f, f0, A, gamma, phi)`: Complex Lorentzian resonance function:
     $$z(f) = \frac{f_0 A \gamma}{f_0^2 - f^2 + i f \gamma} e^{i\phi}$$
   - `double_lorentzFit_bg(...)`: Simultaneous fit of two coupled Lorentzian modes (direct and cross responses) with a 2nd-order polynomial complex background.
-  - `process_confinement(confinement, ...)`: Batch-loads raw sweep `.npy` files from measurement directories, performs $N$-sweep averaging, fits direct/cross resonances using adaptive mode selection, displays a live progress bar, and returns a `FitResult`.
+  - `process_confinement(confinement, ...)`: Batch-loads raw sweep `.npy` files from measurement directories, bins sweeps into temperature bins (default 0.5 mK), averages spectra in individual bins, fits direct/cross resonances using adaptive mode selection, displays a live progress bar, and returns a `FitResult`.
 
 ---
 
@@ -123,7 +123,7 @@ kt-analysis/
 - **Purpose**: Channel-specific execution drivers for raw lock-in data sweeps.
 - **What they do**:
   - Point to cooldown/warmup folders in `KT_data/` (e.g. `10nm_cooldown/meas_3`, `15nm_cooldown/meas_6`, `20nm_cooldown/meas_7`).
-  - Configure channel-dependent initial frequency guesses, frequency cutoffs, and averaging window sizes ($N=3, 5, 15$).
+  - Configure channel-dependent initial frequency guesses and maximum frequency limits ($f_{\max}$).
   - Concatenate multiple temperature segments across the full transition range.
   - Export fitted parameters into `data/processed/` (e.g. `10nm_meas31_cool.npy`, `15nm_meas6_cool.npy`, `20nm_meas782_cool.npy`).
 

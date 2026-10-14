@@ -19,6 +19,7 @@ from typing import Any
 #     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from tqdm import tqdm
 
 from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
 from kt_analysis.fitting import FitResult, RtoT, discover_and_sort_sweeps
@@ -29,7 +30,7 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "default_fit": "10nm_meas31_cool.npy",
         "fit_module": "kt_analysis.channel_10nm",
         "fit_runner": "run_10nm_analysis",
-        "fcut": 1400.0,
+        "fmax": 1400.0,
         "fmin": 10.0,
         "N": 5,
         "adaptive_N": False,
@@ -49,7 +50,7 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "default_fit": "15nm_meas6_cool.npy",
         "fit_module": "kt_analysis.channel_15nm",
         "fit_runner": "run_15nm_analysis",
-        "fcut": 1500.0,
+        "fmax": 1500.0,
         "fmin": 10.0,
         "N": 15,
         "adaptive_N": True,
@@ -69,7 +70,7 @@ CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
         "default_fit": "20nm_meas782_cool.npy",
         "fit_module": "kt_analysis.channel_20nm",
         "fit_runner": "run_20nm_analysis",
-        "fcut": 1500.0,
+        "fmax": 1500.0,
         "fmin": 10.0,
         "N": 3,
         "adaptive_N": False,
@@ -268,7 +269,7 @@ def generate_heatmap(
         f_sample = np.array(sample_d["f (Hz)"])
         df = float(f_sample[1] - f_sample[0])
         f_start = float(cfg["fmin"]) if cfg.get("fmin") is not None else float(f_sample[0])
-        f_end = float(cfg["fcut"])
+        f_end = float(cfg["fmax"])
 
         # Check sweep boundaries across representative files
         for sample_file in [
@@ -425,8 +426,8 @@ def generate_heatmap(
 
     ax[0].set_xlim([1.25, 2.18])
     ax[1].set_xlim([1.25, 2.18])
-    ax[0].set_ylim([f_common.min(), cfg["fcut"]])
-    ax[1].set_ylim([f_common.min(), cfg["fcut"]])
+    ax[0].set_ylim([f_common.min(), cfg["fmax"]])
+    ax[1].set_ylim([f_common.min(), cfg["fmax"]])
 
     ax[0].set_title("Direct", fontsize=7)
     ax[1].set_title("Cross", fontsize=7)

@@ -17,8 +17,9 @@ from warnings import warn
 
 import numpy as np
 from lmfit import Model
+from tqdm import tqdm
 
-from kt_analysis.config import get_raw_data_path
+from kt_analysis.config import get_raw_data_path, get_reference_data_path
 
 # --- Thermometer calibrations ---
 
@@ -43,6 +44,122 @@ def RtoT(R: float | np.ndarray) -> float | np.ndarray:
     log_r = np.log(R)
     pol = a1 * log_r**4 + a2 * log_r**3 + a3 * log_r**2 + a4 * log_r + a5
     return np.exp(pol)
+
+
+# --- Saturated Vapour Pressure (SVP) calibration ---
+
+_SVP_TABLE: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def load_svp_data() -> tuple[np.ndarray, np.ndarray]:
+    """
+    Load saturated vapour pressure reference data (T in K, P in Pa).
+
+    Returns
+    -------
+    tuple of (T_table, P_table)
+        Temperatures in K and saturated vapour pressures in Pa.
+    """
+    global _SVP_TABLE
+    if _SVP_TABLE is None:
+        for fname in [
+            "Saturdated_vapour_pressure.txt",
+            "saturated_vapour_pressure.txt",
+            "saturated_vapor_pressure.txt",
+        ]:
+            p = get_reference_data_path(fname)
+            if p.exists():
+                data = np.loadtxt(p)
+                _SVP_TABLE = (data[:, 0], data[:, 1])
+                return _SVP_TABLE
+
+        target = get_reference_data_path("Saturdated_vapour_pressure.txt")
+        raise FileNotFoundError(
+            f"Saturated vapour pressure reference table not found at {target}. "
+            "Please provide data/reference/Saturdated_vapour_pressure.txt."
+        )
+    return _SVP_TABLE
+
+
+def PtoT(P_torr: float | np.ndarray) -> float | np.ndarray:
+    """
+    Convert saturated vapour pressure (Torr) to temperature (K) using reference data.
+
+    Parameters
+    ----------
+    P_torr : float or np.ndarray
+        Pressure in Torr.
+
+    Returns
+    -------
+    float or np.ndarray
+        Temperature in Kelvin.
+    """
+    T_table, P_table = load_svp_data()
+    P_pa = np.asarray(P_torr) * (101325.0 / 760.0)
+    T = np.interp(P_pa, P_table, T_table)
+    if isinstance(P_torr, (int, float, np.floating, np.integer)):
+        return float(T)
+    return T
+
+
+def TtoP(T: float | np.ndarray) -> float | np.ndarray:
+    """
+    Convert temperature (K) to saturated vapour pressure (Torr) using reference data.
+
+    Parameters
+    ----------
+    T : float or np.ndarray
+        Temperature in Kelvin.
+
+    Returns
+    -------
+    float or np.ndarray
+        Saturated vapour pressure in Torr.
+    """
+    T_table, P_table = load_svp_data()
+    P_pa = np.interp(np.asarray(T), T_table, P_table)
+    P_torr = P_pa * (760.0 / 101325.0)
+    if isinstance(T, (int, float, np.floating, np.integer)):
+        return float(P_torr)
+    return P_torr
+
+
+def extract_temperature(d: dict[str, Any], temp_source: str = "recalibrated") -> float:
+    """
+    Extract temperature (K) from a measurement dictionary according to the chosen source.
+
+    Parameters
+    ----------
+    d : dict
+        Measurement dictionary loaded from a raw .npy file.
+    temp_source : {"recalibrated", "readout", "pressure"}
+        Source of temperature measurement:
+        - "recalibrated" (or "resistance"): calibrated from thermometer resistance via RtoT().
+        - "readout" (or "raw", "thermometer"): thermometer readout in K saved in raw data ("TTRG_B (K)").
+        - "pressure" (or "svp"): saturated vapour pressure from "pressure (Torr)" via PtoT().
+
+    Returns
+    -------
+    float
+        Temperature in Kelvin.
+    """
+    src = temp_source.lower().strip()
+    if src in ("recalibrated", "resistance", "recalibrated_resistance"):
+        R = d["TTRG_B (ohm)"]
+        if R <= 0:
+            raise ValueError(f"Thermometer resistance must be positive to calibrate T, got {R}")
+        return float(RtoT(R))
+    elif src in ("readout", "raw", "thermometer", "raw_t"):
+        return float(d["TTRG_B (K)"])
+    elif src in ("pressure", "svp", "saturated_vapour_pressure", "vapour_pressure"):
+        P = d["pressure (Torr)"]
+        return float(PtoT(P))
+    else:
+        raise ValueError(
+            f"Unknown temperature source: {temp_source!r}. "
+            "Supported sources are 'recalibrated', 'readout', or 'pressure'."
+        )
 
 
 # --- Lorentzian line shapes ---
@@ -437,6 +554,10 @@ class FitResult:
         return cls.from_dict(d)
 
 
+# Alias for backwards compatibility
+FitResults = FitResult
+
+
 # --- Data-Driven Mode Selection & Unified Confinement Processing ---
 
 
@@ -461,13 +582,13 @@ def evaluate_mode_selection(
     res_single : ModelResult
         Fit result from joint_single_lorentzFit_bg.
     fmax : float
-        Maximum allowed frequency.
+        Maximum allowed frequency. Default is 2000.0 Hz.
     fmin : float
         Minimum allowed frequency cutoff. Default is 10.0 Hz.
     bic_threshold : float
         Delta BIC threshold (BIC_double - BIC_single). Default is -10.0 (decisive evidence).
     q_min : float
-        Minimum allowed quality factor for an acoustic resonance. Default is 1.5.
+        Minimum allowed quality factor for an acoustic resonance. Default is 1.0.
     check_rayleigh : bool
         If True, requires peak separation |f02 - f01| >= 0.5 * (gamma1 + gamma2).
         Default is False, allowing modes with differing Q-factors to overlap.
@@ -519,19 +640,23 @@ def evaluate_mode_selection(
 
 def discover_and_sort_sweeps(
     confinement_or_paths: str | Path | Sequence[str | Path],
-    recalT: bool = True,
+    temp_source: str = "recalibrated",
+    recalT: bool | None = None,
     ascending: bool = True,
 ) -> tuple[list[Path], np.ndarray]:
     """
     Discover all .npy lock-in measurement files under a confinement or folder(s),
-    extract calibrated temperatures, and sort all files monotonically by temperature.
+    extract temperatures according to temp_source, and sort all files monotonically by temperature.
 
     Parameters
     ----------
     confinement_or_paths : str, Path, or Sequence
         Confinement name (e.g. "20nm_cooldown"), directory Path, or list of files/paths.
-    recalT : bool
-        Whether to recalculate temperature from thermometer resistance using RtoT().
+    temp_source : {"recalibrated", "readout", "pressure"}
+        Source of temperature: "recalibrated" (default, from RtoT), "readout" (from TTRG_B (K)),
+        or "pressure" (from saturated vapour pressure PtoT).
+    recalT : bool, optional
+        Legacy flag for recalibration. If False, overrides temp_source to "readout".
     ascending : bool
         If True, sorts from coldest to hottest (recommended for resonance tracking).
 
@@ -539,6 +664,12 @@ def discover_and_sort_sweeps(
     -------
     tuple of (sorted_files, sorted_temperatures)
     """
+    if recalT is not None:
+        if not recalT and temp_source == "recalibrated":
+            temp_source = "readout"
+        elif recalT and temp_source == "readout":
+            temp_source = "recalibrated"
+
     files: list[Path] = []
 
     if isinstance(confinement_or_paths, (str, Path)):
@@ -567,9 +698,8 @@ def discover_and_sort_sweeps(
     t_files: list[tuple[float, Path]] = []
     for f in unique_files:
         d = np.load(f, allow_pickle=True).item()
-        R = d["TTRG_B (ohm)"]
-        T = RtoT(R) if (recalT and R > 0) else d["TTRG_B (K)"]
-        t_files.append((float(T), f))
+        T = extract_temperature(d, temp_source=temp_source)
+        t_files.append((T, f))
 
     t_files.sort(key=lambda x: x[0], reverse=not ascending)
 
@@ -583,13 +713,15 @@ def process_confinement(
     confinement: str | Path | Sequence[str | Path],
     f01_init: float,
     f02_init: float,
-    N: int = 1,
-    fcut: float | None = None,
+    bin_size: float = 0.5e-3,
+    temp_source: str = "recalibrated",
+    fmax: float = 2000.0,
     fmin: float = 10.0,
     bic_threshold: float = -10.0,
-    q_min: float = 1.5,
+    q_min: float = 1.0,
     check_rayleigh: bool = False,
-    recalT: bool = True,
+    non_reentrant: bool = True,
+    recalT: bool | None = None,
     ascending: bool = True,
     desc: str | None = None,
     progress: bool = True,
@@ -599,8 +731,8 @@ def process_confinement(
     Lorentzian response fitting and automated data-driven mode selection.
 
     Combines all measurement sweeps across subfolders for a confinement,
-    sorts them monotonically by calibrated temperature, averages blocks of N
-    sweeps, and tracks resonance modes continuously.
+    sorts them monotonically by temperature, bins sweeps into temperature bins
+    (default 0.5 mK), averages spectra in the individual bins, and tracks resonance modes.
 
     Parameters
     ----------
@@ -610,25 +742,37 @@ def process_confinement(
         Initial resonance frequency estimate (Hz) for mode 1 at the lowest temperature.
     f02_init : float
         Initial resonance frequency estimate (Hz) for mode 2 at the lowest temperature.
-    N : int
-        Number of sweeps to average together.
-    fmax : float
+    bin_size : float, default 0.5e-3
+        Temperature bin width in Kelvin (default is 0.5 mK = 0.5e-3 K).
+        Sweeps are partitioned into temperature bins of this width
+        and spectra in each individual bin are averaged.
+    temp_source : {"recalibrated", "readout", "pressure"}, default "recalibrated"
+        Source of temperature measurement:
+        - "recalibrated": calibrated resistance using RtoT()
+        - "readout": raw thermometer readout in K saved in raw data ("TTRG_B (K)")
+        - "pressure": temperature inferred from saturated vapour pressure using PtoT()
+    fmax : float, default 2000.0
         Maximum allowed frequency (Hz).
-    fmin : float
+    fmin : float, default 10.0
         Minimum frequency cutoff (Hz). Default is 10.0 Hz.
-    bic_threshold : float
+    bic_threshold : float, default -10.0
         Delta BIC threshold for selecting 2 modes over 1 mode. Default is -10.0.
-    q_min : float
-        Minimum physical quality factor for an acoustic resonance. Default is 1.5.
-    check_rayleigh : bool
+    q_min : float, default 1.0
+        Minimum physical quality factor for an acoustic resonance. Default is 1.0.
+    check_rayleigh : bool, default False
         Whether to enforce Rayleigh criterion (|f02-f01| >= 0.5*(w1+w2)). Default is False.
-    recalT : bool
-        Whether to recalculate temperature from resistance using RtoT().
-    ascending : bool
+    non_reentrant : bool, default True
+        Whether to enforce non-reentrant superfluidity. When True and temperature
+        is increasing (ascending=True), once mode selection determines that a
+        single peak is a better fit, all subsequent temperatures are treated
+        as a single-peak fit. Default is True.
+    recalT : bool or None, optional
+        Legacy flag for recalibrating temperature. If False, overrides temp_source to "readout".
+    ascending : bool, default True
         Whether to process from coldest to hottest. Default is True.
-    desc : str or None
+    desc : str or None, optional
         Description for the progress bar.
-    progress : bool
+    progress : bool, default True
         Whether to show progress bar.
 
     Returns
@@ -636,8 +780,18 @@ def process_confinement(
     FitResult
         Fitted resonance frequencies, Q-factors, temperatures, and pressures across sweeps.
     """
+    if recalT is not None:
+        if not recalT and temp_source == "recalibrated":
+            temp_source = "readout"
+        elif recalT and temp_source == "readout":
+            temp_source = "recalibrated"
 
-    files, _ = discover_and_sort_sweeps(confinement, recalT=recalT, ascending=ascending)
+    if bin_size <= 0:
+        raise ValueError(f"bin_size must be positive, got {bin_size}")
+
+    files, Ts_all = discover_and_sort_sweeps(
+        confinement, temp_source=temp_source, recalT=recalT, ascending=ascending
+    )
 
     model_double = Model(joint_double_lorentzFit_bg, independent_vars=["f"])
     model_single = Model(joint_single_lorentzFit_bg, independent_vars=["f"])
@@ -649,14 +803,12 @@ def process_confinement(
     Q1_arr = []
     Q2_arr = []
 
-    f_max = fmax
-
     if f01_init > f02_init:
         f01_init, f02_init = f02_init, f01_init
 
     p_double = model_double.make_params(
-        f01={"value": f01_init, "min": fmin, "max": f_max},
-        f02={"value": f02_init, "min": fmin, "max": f_max},
+        f01={"value": f01_init, "min": fmin, "max": fmax},
+        f02={"value": f02_init, "min": fmin, "max": fmax},
         gamma1={"value": 1.5, "min": 0.1, "max": 500.0},
         gamma2={"value": 1.5, "min": 0.1, "max": 500.0},
         A1_d=0.01,
@@ -711,19 +863,29 @@ def process_confinement(
     f_sample = np.array(sample_d["f (Hz)"])
     df = float(f_sample[1] - f_sample[0])
     f_start = float(f_sample[0]) if fmin is None or fmin < f_sample[0] else float(fmin)
-    f_end = float(fcut) if fcut is not None else float(f_sample[-1])
+    f_end = float(fmax) if fmax is not None else float(f_sample[-1])
     for sample_file in [files[0], files[len(files) // 2], files[-1]]:
         f_check = np.load(sample_file, allow_pickle=True).item()["f (Hz)"]
         f_end = min(f_end, float(f_check[-1]))
     f_common = np.arange(f_start, f_end + 1e-6, df)
 
-    total_batches = len(files) // N
+    T_min = float(np.min(Ts_all))
+    bin_indices = np.floor((Ts_all - T_min) / bin_size).astype(int)
+    unique_bins, first_indices = np.unique(bin_indices, return_index=True)
+    order = np.argsort(first_indices)
+    ordered_bins = unique_bins[order]
+
+    batches = []
+    for b in ordered_bins:
+        idx = np.where(bin_indices == b)[0]
+        batches.append([files[i] for i in idx])
+
     label = desc or f"Joint fitting {Path(confinement).name if isinstance(confinement, (str, Path)) else 'confinement'}"
-    pbar = tqdm(range(total_batches), desc=label, unit="step", disable=not progress)
+    pbar = tqdm(batches, desc=label, unit="bin", disable=not progress)
 
-    for b in pbar:
-        batch_files = files[b * N : (b + 1) * N]
+    force_single_peak = False
 
+    for batch_files in pbar:
         xdir_xs = np.zeros_like(f_common)
         xdir_ys = np.zeros_like(f_common)
         ydir_xs = np.zeros_like(f_common)
@@ -748,9 +910,8 @@ def process_confinement(
             ycr_xs += np.interp(f_common, f_raw, np.array(d["ycross_x (V)"]))
             ycr_ys += np.interp(f_common, f_raw, np.array(d["ycross_y (V)"]))
 
-            R = d.get("TTRG_B (ohm)", 0.0)
-            T_val = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
-            P_val = d.get("pressure (Torr)", 0.0)
+            T_val = extract_temperature(d, temp_source=temp_source)
+            P_val = float(d["pressure (Torr)"])
             Tss += T_val
             Pss += P_val
 
@@ -813,7 +974,7 @@ def process_confinement(
                 p_d["phi2_c"].value,
             ),
         ]
-        valid_cands = [c for c in cands if (fmin < c[0] <= f_max and c[1] > 0.1)]
+        valid_cands = [c for c in cands if (fmin < c[0] <= fmax and c[1] > 0.1)]
         if valid_cands:
             best_c = min(valid_cands, key=lambda c: abs(c[0] - f1_tracked))
             f1_guess, g1_guess, a1_d_guess, phi1_d_guess, a1_c_guess, phi1_c_guess = best_c
@@ -827,7 +988,7 @@ def process_confinement(
 
         # 2. Fit single Lorentzian model
         p_single = model_single.make_params(
-            f01=dict(value=f1_guess, min=fmin, max=f_max),
+            f01=dict(value=f1_guess, min=fmin, max=fmax),
             gamma1=dict(value=g1_guess, min=0.1, max=500.0),
             A1_d=a1_d_guess,
             phi1_d=phi1_d_guess,
@@ -865,15 +1026,21 @@ def process_confinement(
         res_single = model_single.fit((Xd, Yd, Xc, Yc), p_single, f=f_sub)
 
         # 3. Mode selection
-        n_modes, best_res = evaluate_mode_selection(
-            res_double,
-            res_single,
-            fcut=fcut,
-            fmin=fmin,
-            bic_threshold=bic_threshold,
-            q_min=q_min,
-            check_rayleigh=check_rayleigh,
-        )
+        if force_single_peak:
+            n_modes = 1
+            best_res = res_single
+        else:
+            n_modes, best_res = evaluate_mode_selection(
+                res_double,
+                res_single,
+                fmax=fmax,
+                fmin=fmin,
+                bic_threshold=bic_threshold,
+                q_min=q_min,
+                check_rayleigh=check_rayleigh,
+            )
+            if ascending and non_reentrant and n_modes == 1:
+                force_single_peak = True
 
         if n_modes == 2:
             f1 = min(p_d["f01"].value, p_d["f02"].value)
@@ -895,7 +1062,7 @@ def process_confinement(
             f1 = res_single.params["f01"].value
             g1 = res_single.params["gamma1"].value
             q1 = f1 / max(1e-3, g1)
-            if q1 < 1.0 or f1 <= fmin or f1 > f_max:
+            if q1 < 1.0 or f1 <= fmin or f1 > fmax:
                 # Overdamped / dissolved into baseline above critical temperature
                 f1 = np.nan
                 q1 = np.nan

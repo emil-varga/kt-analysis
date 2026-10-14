@@ -22,15 +22,13 @@ from kt_analysis.fitting import process_confinement
 def run_15nm_analysis(save: bool = False, show_plots: bool = False):
     """Run unified joint processing for 15 nm channel cooldown measurements."""
     plt.close("all")
-    N = 15
 
     # Unified joint Direct-Cross processing combining all cooldown measurements (meas_6)
     result = process_confinement(
         "15nm_cooldown",
         f01_init=1039.4,
         f02_init=1232.5,
-        N=N,
-        fcut=1500,
+        fmax=1500,
         recalT=True,
         ascending=True,
         desc="15nm cooldown (joint)",
