@@ -20,6 +20,7 @@ DATA_DIR: Path = PROJECT_ROOT / "data"
 PROCESSED_DATA_DIR: Path = DATA_DIR / "processed"
 REFERENCE_DATA_DIR: Path = DATA_DIR / "reference"
 RAW_DATA_DIR: Path = PROJECT_ROOT / "KT_data"
+RAW_DATA_ALL_DIR: Path = PROJECT_ROOT / "KT_data_all"
 
 # Figures and Notebooks
 FIGURES_DIR: Path = PROJECT_ROOT / "figures"
@@ -52,7 +53,18 @@ def get_reference_data_path(filename: Union[str, Path]) -> Path:
 
 def get_raw_data_path(*parts: str) -> Path:
     """Get full path to a raw data directory or file under KT_data/."""
-    return RAW_DATA_DIR.joinpath(*parts)
+    p = RAW_DATA_DIR.joinpath(*parts)
+    if not p.exists():
+        raise FileNotFoundError(f"Raw data path not found in KT_data/: {p}")
+    return p
+
+
+def get_raw_data_all_path(*parts: str) -> Path:
+    """Get full path to a raw data directory or file under KT_data_all/."""
+    p = RAW_DATA_ALL_DIR.joinpath(*parts)
+    if not p.exists():
+        raise FileNotFoundError(f"Raw data path not found in KT_data_all/: {p}")
+    return p
 
 
 def get_figure_path(filename: Union[str, Path]) -> Path:

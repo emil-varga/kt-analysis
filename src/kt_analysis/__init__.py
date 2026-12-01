@@ -4,7 +4,17 @@ kt-analysis: Kosterlitz-Thouless transition analysis in confined 2D superfluid h
 
 from typing import TYPE_CHECKING
 
-from kt_analysis import ahns, config, fitting, kt_plots, loop_rg, rg_model, superfluid_density
+from kt_analysis import (
+    ahns,
+    config,
+    fitting,
+    kt_plots,
+    loop_rg,
+    process_all_data,
+    rg_model,
+    roton_analysis,
+    superfluid_density,
+)
 from kt_analysis.fitting import (
     FitResult,
     FitResults,
@@ -44,6 +54,18 @@ from kt_analysis.loop_rg import (
     loop_flow,
     reduced_TKT_curve,
 )
+from kt_analysis.roton_analysis import (
+    FrequencyCalibrationResult,
+    RotonOptimizationResult,
+    align_channel_runs,
+    build_frequency_calibration,
+    calibrate_f01_0_bulk,
+    optimize_f02_0_for_roton_gap,
+    roton_2d_density,
+    roton_channel_density,
+    run_complete_roton_analysis,
+    scan_roton_gaps,
+)
 
 if TYPE_CHECKING:
     from kt_analysis.heatmap import generate_all_heatmaps, generate_heatmap, load_heatmap_data
@@ -55,13 +77,21 @@ __all__ = [
     "DielectricResult",
     "FitResult",
     "FitResults",
+    "FrequencyCalibrationResult",
     "ModeDensityResult",
+    "RotonOptimizationResult",
     "TKT_cal",
     "ahns",
     "ahns_2",
+    "align_channel_runs",
+    "build_frequency_calibration",
+    "bulk_superfluid_density",
     "calculate_dielectric_constant",
     "calculate_superfluid_density",
+    "calibrate_f01_0_bulk",
     "config",
+    "confinement_enhancement",
+    "correlation_length",
     "discover_and_sort_sweeps",
     "evaluate_mode_selection",
     "fit_ahns",
@@ -69,14 +99,26 @@ __all__ = [
     "generate_all_heatmaps",
     "generate_heatmap",
     "kt_plots",
+    "lambda_temperature",
     "load_heatmap_data",
+    "loop_fixed_point",
+    "loop_flow",
+    "loop_rg",
+    "optimize_f02_0_for_roton_gap",
     "plot_dielectric_constant",
     "plot_dielectric_summary",
+    "process_all_data",
     "process_channel_density",
     "process_confinement",
+    "reduced_TKT_curve",
     "rg_model",
+    "rhon_2d_density",
+    "rhon_channel_density",
     "rhon_ch",
+    "roton_analysis",
     "run_ahns_fits",
+    "run_complete_roton_analysis",
+    "scan_roton_gaps",
     "subtract_background_dissipation",
     "superfluid_density",
 ]
@@ -97,12 +139,14 @@ def main() -> None:
     print(f"Version: {__version__}")
     print("=" * 60)
     print("Available modules:")
-    print("  - kt_analysis.rg_model      : Run KT Renormalization Group theoretical solution")
-    print("  - kt_analysis.kt_plots      : AHNS dynamic scaling fits & publication figures")
-    print("  - kt_analysis.heatmap       : 2D acoustic response frequency vs temperature map")
-    print("  - kt_analysis.channel_10nm  : Process 10 nm nanochannel cooldown sweeps")
-    print("  - kt_analysis.channel_15nm  : Process 15 nm nanochannel cooldown sweeps")
-    print("  - kt_analysis.channel_20nm  : Process 20 nm nanochannel cooldown sweeps")
+    print("  - kt_analysis.rg_model         : Run KT Renormalization Group theoretical solution")
+    print("  - kt_analysis.kt_plots         : AHNS dynamic scaling fits & publication figures")
+    print("  - kt_analysis.heatmap          : 2D acoustic response frequency vs temperature map")
+    print("  - kt_analysis.process_all_data : Batch fit sweeps across all runs in KT_data_all/")
+    print("  - kt_analysis.roton_analysis   : Frequency calibration, bulk rho_s & 2D roton gap scan")
+    print("  - kt_analysis.channel_10nm     : Process 10 nm nanochannel cooldown sweeps")
+    print("  - kt_analysis.channel_15nm     : Process 15 nm nanochannel cooldown sweeps")
+    print("  - kt_analysis.channel_20nm     : Process 20 nm nanochannel cooldown sweeps")
     print("=" * 60)
     print(f"Project root : {config.PROJECT_ROOT}")
     print(f"Processed data: {config.PROCESSED_DATA_DIR}")

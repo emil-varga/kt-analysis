@@ -901,14 +901,24 @@ def process_confinement(
             d = np.load(file, allow_pickle=True).item()
             f_raw = np.array(d["f (Hz)"])
 
-            xdir_xs += np.interp(f_common, f_raw, np.array(d["xdir_x (V)"]))
-            xdir_ys += np.interp(f_common, f_raw, np.array(d["xdir_y (V)"]))
-            ydir_xs += np.interp(f_common, f_raw, np.array(d["ydir_x (V)"]))
-            ydir_ys += np.interp(f_common, f_raw, np.array(d["ydir_y (V)"]))
-            xcr_xs += np.interp(f_common, f_raw, np.array(d["xcross_x (V)"]))
-            xcr_ys += np.interp(f_common, f_raw, np.array(d["xcross_y (V)"]))
-            ycr_xs += np.interp(f_common, f_raw, np.array(d["ycross_x (V)"]))
-            ycr_ys += np.interp(f_common, f_raw, np.array(d["ycross_y (V)"]))
+            if len(f_raw) == len(f_common) and f_raw[0] == f_common[0] and f_raw[-1] == f_common[-1]:
+                xdir_xs += d["xdir_x (V)"]
+                xdir_ys += d["xdir_y (V)"]
+                ydir_xs += d["ydir_x (V)"]
+                ydir_ys += d["ydir_y (V)"]
+                xcr_xs += d["xcross_x (V)"]
+                xcr_ys += d["xcross_y (V)"]
+                ycr_xs += d["ycross_x (V)"]
+                ycr_ys += d["ycross_y (V)"]
+            else:
+                xdir_xs += np.interp(f_common, f_raw, np.array(d["xdir_x (V)"]))
+                xdir_ys += np.interp(f_common, f_raw, np.array(d["xdir_y (V)"]))
+                ydir_xs += np.interp(f_common, f_raw, np.array(d["ydir_x (V)"]))
+                ydir_ys += np.interp(f_common, f_raw, np.array(d["ydir_y (V)"]))
+                xcr_xs += np.interp(f_common, f_raw, np.array(d["xcross_x (V)"]))
+                xcr_ys += np.interp(f_common, f_raw, np.array(d["xcross_y (V)"]))
+                ycr_xs += np.interp(f_common, f_raw, np.array(d["ycross_x (V)"]))
+                ycr_ys += np.interp(f_common, f_raw, np.array(d["ycross_y (V)"]))
 
             T_val = extract_temperature(d, temp_source=temp_source)
             P_val = float(d["pressure (Torr)"])
