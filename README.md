@@ -74,15 +74,17 @@ kt-analysis/
 ├── src/
 │   └── kt_analysis/            # Core Python package
 │       ├── __init__.py         # Package exports & CLI entry point
-│       ├── config.py           # Centralized cross-platform path management
-│       ├── fitting.py          # Lorentzian line shape fits & thermometer calibration
-│       ├── channel_10nm.py     # 10 nm nanochannel raw data extraction pipeline
-│       ├── channel_15nm.py     # 15 nm nanochannel raw data extraction pipeline
-│       ├── channel_20nm.py     # 20 nm nanochannel raw data extraction pipeline
+│       ├── config.py           # Centralized paths, SI constants & explicit channel definitions
+│       ├── fitting.py          # Joint Lorentzian fits, calibrations & unified channel runner
+│       ├── process_all_data.py # Batch resonance fitting across all runs in KT_data_all/
+│       ├── roton_analysis.py   # Self-consistent calibration, bulk matching & 2D roton gap scan
+│       ├── superfluid_density.py # Bulk reference loader, rho_sb/rho_sc & T_lambda extraction
+│       ├── ahns.py             # Complex dielectric response & AHNS dynamic scaling fits
 │       ├── heatmap.py          # 2D frequency-temperature response heatmaps
-│       ├── kt_plots.py         # Superfluid density, AHNS fits & publication figures
-│       ├── loop_rg.py         # Williams 3D vortex-loop RG & 3D->2D crossover
-│       └── rg_model.py         # Renormalization group differential equations & theory
+│       ├── kt_plots.py         # Diagnostic & complex dielectric plotting
+│       ├── loop_rg.py          # Williams 3D vortex-loop RG & 3D->2D crossover
+│       └── rg_model.py         # Static 2D KT-RG differential equations & theory
+├── kt-he4-okf-bundle/          # OKF v0.2 scientific knowledge bundle of results obtained so far
 └── KT_data/                    # (Ignored) Raw lock-in sweep data (~6.6 GB)
 ```
 
@@ -115,17 +117,12 @@ kt-analysis/
 
 ---
 
-### 3. Channel Processing Pipelines (`channel_*.py`)
+### 3. Unified Channel & Multi-Run Fitting (`fitting.py` & `process_all_data.py`)
 - **Modules**:
-  - `src/kt_analysis/channel_10nm.py`
-  - `src/kt_analysis/channel_15nm.py`
-  - `src/kt_analysis/channel_20nm.py`
-- **Purpose**: Channel-specific execution drivers for raw lock-in data sweeps.
-- **What they do**:
-  - Point to cooldown/warmup folders in `KT_data/` (e.g. `10nm_cooldown/meas_3`, `15nm_cooldown/meas_6`, `20nm_cooldown/meas_7`).
-  - Configure channel-dependent initial frequency guesses and maximum frequency limits ($f_{\max}$).
-  - Concatenate multiple temperature segments across the full transition range.
-  - Export fitted parameters into `data/processed/` (e.g. `10nm_meas31_cool.npy`, `15nm_meas6_cool.npy`, `20nm_meas782_cool.npy`).
+  - `src/kt_analysis/fitting.py` (`run_channel_fit`, `python -m kt_analysis.fitting --channel 10nm|15nm|20nm|all`)
+  - `src/kt_analysis/process_all_data.py` (parallel batch fitting across all runs in `KT_data_all/`)
+- **Purpose**: Explicit, equal processing of 10 nm, 15 nm, and 20 nm confinements using channel parameters centralized in `config.CHANNELS`.
+- **Outputs**: Fitted parameters saved to `data/processed/` (`10nm_meas31_cool.npy`, `15nm_meas6_cool.npy`, `20nm_meas782_cool.npy`, and `data/processed/all_runs/*.npy`).
 
 ---
 

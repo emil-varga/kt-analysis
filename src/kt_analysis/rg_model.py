@@ -1,405 +1,141 @@
 """
-Kosterlitz-Thouless Renormalization Group (KT-RG) Theoretical Modeling.
+Kosterlitz-Thouless Renormalization Group (KT-RG) theoretical modeling.
 
-Solves the Kosterlitz-Thouless-Nelson RG differential equations for thin superfluid
-helium-4 films confined in nanochannels (10 nm, 15 nm, and 20 nm) with and without
-roton corrections, and compares theoretical results with measured superfluid density.
+Solves the coupled KT-Nelson RG differential equations for 10 nm, 15 nm, and 20 nm
+confined superfluid 4He films with and without 2D roton depletion.
 """
 
-import os
+from __future__ import annotations
+
 from pathlib import Path
-from typing import Optional, Tuple, Union
 
-import sys
-import matplotlib
-
-if os.environ.get("DISPLAY") is None and "ipykernel" not in sys.modules:
-    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import solve_ivp
 
-from kt_analysis.config import get_figure_path, get_processed_data_path
+from kt_analysis.ahns import interpolate_roton_2d, rhon_ch
+from kt_analysis.config import (
+    CHANNEL_NAMES,
+    CHANNELS,
+    HBAR,
+    H_PLANCK,
+    KB,
+    M_HE4,
+    get_figure_path,
+    get_processed_data_path,
+    load_npy_dict,
+)
 
 
-def rhon_ch(T: np.ndarray, gap: float) -> np.ndarray:
-    """
-    Calculate 2D roton normal fluid contribution for a given excitation gap.
-
-    Parameters
-    ----------
-    T : np.ndarray or float
-        Temperature in Kelvin.
-    gap : float
-        Roton energy gap in Kelvin.
-
-    Returns
-    -------
-    np.ndarray
-        2D roton density in kg/m^2.
-    """
-    h = 6.62607e-34
-    kB = 1.3806e-23
-    k0 = 1.8 * 1e10
-
-    m = 6.65e-27
-    mstar = 0.2 * m
-    hbar = h / (2 * np.pi)
-    rhon = (hbar * k0**3 * mstar ** (1 / 2)) / (2 * np.sqrt(2 * np.pi * kB * T)) * np.exp(-gap / T)
-    return rhon
-
-
-def RG_solution(file: Union[str, Path], Dc_eff: float):
-    """
-    Solve the KT Renormalization Group equations including roton corrections.
-
-    Parameters
-    ----------
-    file : str or Path
-        Path or filename of processed .npy channel dataset (e.g. '10nm.npy').
-    Dc_eff : float
-        Effective channel height in meters.
-    """
-    kB = 1.380649e-23
-    hbar = 1.054571817e-34
-    m4 = 6.646476e-27
-
+def RG_solution(file: str | Path, Dc_eff: float, include_rotons: bool = True):
+    """Solve the 2D KT-RG equations for a processed channel dataset with or without 2D rotons."""
     file_path = Path(file)
     if not file_path.exists():
         file_path = get_processed_data_path(file)
+    d = load_npy_dict(file_path)
 
-    d = np.load(file_path, allow_pickle=True).item()
+    Tl = float(d["T_lambda (K)"])
+    Ts = np.asarray(d["T (K)"], dtype=float)
+    rhosb = np.asarray(d["rhosb"], dtype=float)
+    rhosc = np.asarray(d["rhosc"], dtype=float)
+    rhosc_c = np.asarray(d["rhosc_c"], dtype=float)
 
-    Tl = d["T_lambda (K)"]
-    Ts = d["T (K)"]
-    rhosb = d["rhosb"]
-    rhosc = d["rhosc"]
-    rhosb_c = d["rhosb_c"]
-    rhosc_c = d["rhosc_c"]
+    rhon2D_arr = interpolate_roton_2d(Ts, Tl, gap=5.0) if include_rotons else np.zeros_like(Ts)
 
-    Ta = np.linspace(1.2, 2.1768, 1_000_000)
-    roton_a = rhon_ch(Ta, 5.000)[::-1]  # array of roton contributions for tabulated temperature
-    T_shift = Tl - Ts[::-1]
-    Ta_shift = 2.1768 - Ta[::-1]
-    rhon2D_d = np.interp(T_shift, Ta_shift, roton_a)[::-1]
+    def rg_rhs(K0: float):
+        def rhs(_l, u):
+            K, z = u[0], max(u[1], 0.0)
+            return [
+                -4 * np.pi**3 * K**2 * z * (2.0 - K / K0),
+                (4.0 - 2 * np.pi * K) * z - 4 * np.pi**2 * z**2,
+            ]
+        return rhs
 
-    def K0_of_T(T, rhos, rhon2D):
+    eps_inf, rho_bare, rho_ren, Tf = [], [], [], []
+    for T, rhos, rhon2D in zip(Ts, rhosb, rhon2D_arr):
         sigma_s = rhos * Dc_eff - rhon2D
-        return sigma_s * hbar**2 / (m4**2 * kB * T)
-
-    def y0_of_T(T, rhos, rhon2D):
-        y0 = 0.05
-        C = 1
-        return y0 * np.exp(-C * K0_of_T(T, rhos, rhon2D) / 2)
-
-    def rg_rhs(K0):
-        def rhs(l, u):
-            K, z = u
-            z = max(z, 0.0)
-            dKdl = -4 * np.pi**3 * K**2 * z * (2.0 - K / K0)
-            dzdl = (4.0 - 2 * np.pi * K) * z - 4 * np.pi**2 * z**2
-            return [dKdl, dzdl]
-
-        return rhs
-
-    lmax = 15
-
-    def solve_rg(T, rhos, rhon2D):
-        K0 = K0_of_T(T, rhos, rhon2D)
-        y0 = y0_of_T(T, rhos, rhon2D)
-
+        K0 = sigma_s * HBAR**2 / (M_HE4**2 * KB * T)
         if K0 <= 0:
-            return None, None
-
-        sol = solve_ivp(
-            rg_rhs(K0),
-            [0, lmax],
-            [K0, y0**2],
-            method="Radau",
-            rtol=1e-9,
-            atol=1e-12,
-            dense_output=True,
-        )
-        return sol, T
-
-    eps_inf = []
-    rho_ren = []
-    rho_bare = []
-    Tf = []
-
-    for T, rhos, rhon2D in zip(Ts, rhosb, rhon2D_d):
-        sol, T = solve_rg(T, rhos, rhon2D)
-        if sol is None:
             continue
-
-        K_end = sol.y[0, -1]
-        K0 = K0_of_T(T, rhos, rhon2D)
-
-        epsilon = K0 / K_end
+        y0 = 0.05 * np.exp(-0.5 * K0)
+        sol = solve_ivp(rg_rhs(K0), [0, 15], [K0, y0**2], method="Radau", rtol=1e-9, atol=1e-12)
+        epsilon = K0 / sol.y[0, -1]
         rho0 = rhos - rhon2D / Dc_eff
-        rhoR = rho0 / epsilon
-
         eps_inf.append(epsilon)
         rho_bare.append(rho0)
-        rho_ren.append(rhoR)
+        rho_ren.append(rho0 / epsilon)
         Tf.append(T)
 
-    eps_inf = np.array(eps_inf)
-    rho_bare = np.array(rho_bare)
-    rho_ren = np.array(rho_ren)
-    Tf = np.array(Tf)
-
-    return eps_inf, rho_bare, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts
+    return (
+        np.array(eps_inf), np.array(rho_bare), np.array(rho_ren), np.array(Tf),
+        rhosb, rhosc, rhosc_c, Tl, Ts,
+    )
 
 
-def RG_solution_no_rot(file: Union[str, Path], Dc_eff: float):
-    """
-    Solve the KT Renormalization Group equations without roton corrections.
-    """
-    kB = 1.380649e-23
-    hbar = 1.054571817e-34
-    m4 = 6.646476e-27
-
-    file_path = Path(file)
-    if not file_path.exists():
-        file_path = get_processed_data_path(file)
-
-    d = np.load(file_path, allow_pickle=True).item()
-
-    Tl = d["T_lambda (K)"]
-    Ts = d["T (K)"]
-    rhosb = d["rhosb"]
-    rhosc = d["rhosc"]
-    rhosb_c = d["rhosb_c"]
-    rhosc_c = d["rhosc_c"]
-
-    def K0_of_T(T, rhos):
-        sigma_s = rhos * Dc_eff
-        return sigma_s * hbar**2 / (m4**2 * kB * T)
-
-    def y0_of_T(T, rhos):
-        y0 = 0.05
-        C = 1
-        return y0 * np.exp(-C * K0_of_T(T, rhos) / 2)
-
-    def rg_rhs(K0):
-        def rhs(l, u):
-            K, z = u
-            z = max(z, 0.0)
-            dKdl = -4 * np.pi**3 * K**2 * z * (2.0 - K / K0)
-            dzdl = (4.0 - 2 * np.pi * K) * z - 4 * np.pi**2 * z**2
-            return [dKdl, dzdl]
-
-        return rhs
-
-    lmax = 15
-
-    def solve_rg(T, rhos):
-        K0 = K0_of_T(T, rhos)
-        y0 = y0_of_T(T, rhos)
-
-        if K0 <= 0:
-            return None, None
-
-        sol = solve_ivp(
-            rg_rhs(K0),
-            [0, lmax],
-            [K0, y0**2],
-            method="Radau",
-            rtol=1e-9,
-            atol=1e-12,
-            dense_output=True,
-        )
-        return sol, T
-
-    eps_inf = []
-    rho_ren = []
-    rho_bare = []
-    Tf = []
-
-    for T, rhos in zip(Ts, rhosb):
-        sol, T = solve_rg(T, rhos)
-        if sol is None:
-            continue
-
-        K_end = sol.y[0, -1]
-        K0 = K0_of_T(T, rhos)
-
-        epsilon = K0 / K_end
-        rho0 = rhos
-        rhoR = rho0 / epsilon
-
-        eps_inf.append(epsilon)
-        rho_bare.append(rho0)
-        rho_ren.append(rhoR)
-        Tf.append(T)
-
-    eps_inf = np.array(eps_inf)
-    rho_bare = np.array(rho_bare)
-    rho_ren = np.array(rho_ren)
-    Tf = np.array(Tf)
-
-    return eps_inf, rho_bare, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts
+def RG_solution_no_rot(file: str | Path, Dc_eff: float):
+    """Solve the 2D KT-RG equations without 2D roton corrections."""
+    return RG_solution(file, Dc_eff, include_rotons=False)
 
 
-def TKT_cal(Dc: float, rhosb: np.ndarray, T: np.ndarray, Tl: float, corr: bool = False) -> Tuple[float, float]:
-    """Calculate the theoretical Kosterlitz-Thouless transition temperature and jump."""
-    m = 6.65e-27
-    h = 6.62607e-34
-    kB = 1.3806e-23
-    gap = 5.0
+def TKT_cal(Dc: float, rhosb: np.ndarray, T: np.ndarray, Tl: float, corr: bool = False) -> tuple[float, float]:
+    """Compute theoretical KT transition temperature and universal jump with 0.9 geometric factor."""
+    rhon2D = interpolate_roton_2d(T, Tl, gap=5.0) if corr else 0.0
+    sigma_s = (rhosb * Dc - rhon2D) * 0.9
+    RS = 8 * np.pi * KB * (M_HE4 / H_PLANCK) ** 2 * T
 
-    Ta = np.linspace(1.2, 2.1768, 1_000_000)
-    roton_a = rhon_ch(Ta, gap)[::-1]
-    T_shift = Tl - T[::-1]
-    Ta_shift = 2.1768 - Ta[::-1]
-    rhon2D_d = np.interp(T_shift, Ta_shift, roton_a)[::-1]
-
-    if not corr:
-        rhos_con_interp = rhosb * Dc * 0.9
-    else:
-        rhos_con_interp = (rhosb * Dc - rhon2D_d) * 0.9
-
-    tkt_val = np.nan
-    rhos_tkt = np.nan
-    for ix in range(len(T) - 1):
-        RS = 8 * np.pi * kB * (m / h) ** 2 * T[ix]
-        if rhos_con_interp[ix] >= RS >= rhos_con_interp[ix + 1]:
-            tkt_val = T[ix]
-            rhos_tkt = RS / Dc
-
-    return tkt_val, rhos_tkt
+    idx = np.where((sigma_s[:-1] >= RS[:-1]) & (RS[:-1] >= sigma_s[1:]))[0]
+    if len(idx) > 0:
+        ix = idx[-1]
+        return float(T[ix]), float(RS[ix] / Dc)
+    return np.nan, np.nan
 
 
 def run_rg_analysis(save_fig: bool = True, show_fig: bool = False, output_filename: str = "rhos_theo.pdf"):
-    """
-    Run the complete Renormalization Group theoretical analysis for 10nm, 15nm, and 20nm channels.
-    Plots renormalized superfluid density vs (T_lambda - T) and saves the figure.
-    """
+    """Run 2D KT-RG analysis across 10 nm, 15 nm, and 20 nm channels and plot comparison."""
     plt.close("all")
     fig, ax = plt.subplots(1, 2, constrained_layout=True)
     fig1, ax1 = plt.subplots(3, 1, figsize=(5.5, 4), constrained_layout=True)
     cmap = plt.get_cmap("tab20")
+    light_colors = {"10nm": cmap(1), "15nm": cmap(3), "20nm": cmap(5)}
 
-    # 10 nm
-    file_10 = get_processed_data_path("10nm.npy")
-    Dc_eff_10 = 11.3745 * 1e-9
+    for idx, ch in enumerate(CHANNEL_NAMES):
+        cfg = CHANNELS[ch]
+        file_ch = get_processed_data_path(f"{ch}.npy")
+        Dc_eff = cfg["Dc_eff_nm"] * 1e-9
+        col = cfg["color"]
 
-    eps_inf, rho_bare, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts = RG_solution(file_10, Dc_eff_10)
+        eps_inf, _, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts = RG_solution(file_ch, Dc_eff, include_rotons=True)
+        _, _, rho_ren_no, Tf_no, _, _, _, _, _ = RG_solution(file_ch, Dc_eff, include_rotons=False)
 
-    ax[0].plot(Tf, 1 / eps_inf, "-")
-    ax[1].plot((Tl - Tf) * 1e3, rho_ren, "k-")
+        m_dir = Ts <= cfg["T_cutoff"]
+        m_cr = Ts <= cfg["T_cutoff_cr"]
 
-    ax[1].plot((Tl - Ts) * 1e3, rhosb, "o", ms=2, c="tab:blue", alpha=0.5, zorder=3)
-    ax[1].plot((Tl - Ts[Ts <= 2.1613]) * 1e3, rhosc[Ts <= 2.1613], "x", ms=4, c="tab:blue", zorder=1)
-    ax[1].plot((Tl - Ts[Ts <= 2.1633]) * 1e3, rhosc_c[Ts <= 2.1633], "x", ms=4, c="tab:blue", zorder=1)
+        ax[0].plot(Tf, 1 / eps_inf, "-")
+        ax[1].plot((Tl - Tf) * 1e3, rho_ren, "k-")
+        ax[1].plot((Tl - Ts) * 1e3, rhosb, "o", ms=2, c=col, alpha=0.5, zorder=3)
+        ax[1].plot((Tl - Ts[m_dir]) * 1e3, rhosc[m_dir], "x", ms=4, c=col, zorder=1)
+        ax[1].plot((Tl - Ts[m_cr]) * 1e3, rhosc_c[m_cr], "x", ms=4, c=col, zorder=1)
 
-    ax1[0].plot((Tl - Ts) * 1e3, rhosb, "o", ms=3, c=cmap(1), alpha=1, zorder=3, label=r"$\rho_{\text{sb}}$")
-    ax1[0].plot(
-        (Tl - Ts[Ts <= 2.1613]) * 1e3,
-        rhosc[Ts <= 2.1613],
-        "x",
-        ms=3,
-        c="tab:blue",
-        zorder=1,
-        label=r"$\rho_{\text{sc}}$",
-    )
-    ax1[0].plot((Tl - Ts[Ts <= 2.1633]) * 1e3, rhosc_c[Ts <= 2.1633], "x", ms=3, c="tab:blue", zorder=1)
-    ax1[0].plot((Tl - Tf) * 1e3, rho_ren, "k-", label=r"$\rho_{\text{sc}}^{\text{ren}}$")
+        sl = slice(None, -10) if ch == "15nm" else slice(None)
+        ax1[idx].plot((Tl - Ts[sl]) * 1e3, rhosb[sl], "o", ms=3, c=light_colors[ch], zorder=3, label=r"$\rho_{\text{sb}}$")
+        ax1[idx].plot((Tl - Ts[m_dir]) * 1e3, rhosc[m_dir], "x", ms=3, c=col, zorder=1, label=r"$\rho_{\text{sc}}$")
+        ax1[idx].plot((Tl - Ts[m_cr]) * 1e3, rhosc_c[m_cr], "x", ms=3, c=col, zorder=1)
+        ax1[idx].plot((Tl - Tf) * 1e3, rho_ren, "k-", label=r"$\rho_{\text{sc}}^{\text{ren}}$")
+        ax1[idx].plot((Tl - Tf_no) * 1e3, rho_ren_no, "k--", label=r"$\rho_{\text{sb}}^{\text{ren}}$", zorder=3)
 
-    _, _, rho_ren, Tf, _, _, _, _, _ = RG_solution_no_rot(file_10, Dc_eff_10)
-    ax1[0].plot((Tl - Tf) * 1e3, rho_ren, "k--", label=r"$\rho_{\text{sb}}^{\text{ren}}$", zorder=3)
+        TKT_noC, _ = TKT_cal(Dc_eff, rhosb[:-10], Ts[:-10], Tl, corr=False)
+        TKT_C, _ = TKT_cal(Dc_eff, rhosb, Ts, Tl, corr=True)
+        ax1[idx].axvline((Tl - TKT_noC) * 1e3, ls="--", color="grey", zorder=10, label=r"$T_{\text{KT}}$")
+        ax1[idx].axvline((Tl - TKT_C) * 1e3, ls="--", color="deeppink", zorder=11, label=r"$T_{\text{KT}}^{\text{corr}}$")
 
-    TKT_noC, rhos_jump_noC = TKT_cal(Dc_eff_10, rhosb[:-10], Ts[:-10], Tl, corr=False)
-    TKT_C, rhos_jump_C = TKT_cal(Dc_eff_10, rhosb, Ts, Tl, corr=True)
+        ax1[idx].tick_params(direction="in", top=True, right=True, labelsize=8, which="both")
+        ax1[idx].set_xlim([-5, 80])
+        ax1[idx].set_ylim([0, 40])
+        ax1[idx].legend(loc="best", framealpha=0, fontsize=8, markerscale=2, labelspacing=0.2, ncols=2)
+        ax1[idx].text(-2.5, 33, cfg["label"], fontsize=8, weight="bold")
 
-    ax1[0].axvline((Tl - TKT_noC) * 1e3, ls="--", color="grey", zorder=10, label=r"$T_{\text{KT}}$")
-    ax1[0].axvline((Tl - TKT_C) * 1e3, ls="--", color="deeppink", zorder=11, label=r"$T_{\text{KT}}^{\text{corr}}$")
-
-    # 15 nm
-    file_15 = get_processed_data_path("15nm.npy")
-    Dc_eff_15 = 15.1722 * 1e-9
-
-    eps_inf, rho_bare, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts = RG_solution(file_15, Dc_eff_15)
-
-    ax[0].plot(Tf, 1 / eps_inf, "-")
-    ax[1].plot((Tl - Tf) * 1e3, rho_ren, "k-")
-
-    ax[1].plot((Tl - Ts) * 1e3, rhosb, "o", ms=2, c="tab:orange", alpha=0.5, zorder=3)
-    ax[1].plot((Tl - Ts[Ts <= 2.1667]) * 1e3, rhosc[Ts <= 2.1667], "x", ms=4, c="tab:orange", zorder=1)
-    ax[1].plot((Tl - Ts[Ts <= 2.167]) * 1e3, rhosc_c[Ts <= 2.167], "x", ms=4, c="tab:orange", zorder=1)
-
-    ax1[1].plot(
-        (Tl - Ts[:-10]) * 1e3, rhosb[:-10], "o", ms=3, c=cmap(3), alpha=1, zorder=3, label=r"$\rho_{\text{sb}}$"
-    )
-    ax1[1].plot(
-        (Tl - Ts[Ts <= 2.1667]) * 1e3,
-        rhosc[Ts <= 2.1667],
-        "x",
-        ms=3,
-        c="tab:orange",
-        zorder=1,
-        label=r"$\rho_{\text{sc}}$",
-    )
-    ax1[1].plot((Tl - Ts[Ts <= 2.167]) * 1e3, rhosc_c[Ts <= 2.167], "x", ms=3, c="tab:orange", zorder=1)
-    ax1[1].plot((Tl - Tf) * 1e3, rho_ren, "k-", label=r"$\rho_{\text{sc}}^{\text{ren}}$")
-
-    _, _, rho_ren, Tf, _, _, _, _, _ = RG_solution_no_rot(file_15, Dc_eff_15)
-    ax1[1].plot((Tl - Tf) * 1e3, rho_ren, "k--", label=r"$\rho_{\text{sb}}^{\text{ren}}$", zorder=3)
-
-    TKT_noC, rhos_jump_noC = TKT_cal(Dc_eff_15, rhosb[:-10], Ts[:-10], Tl, corr=False)
-    TKT_C, rhos_jump_C = TKT_cal(Dc_eff_15, rhosb, Ts, Tl, corr=True)
-
-    ax1[1].axvline((Tl - TKT_noC) * 1e3, ls="--", color="grey", zorder=10, label=r"$T_{\text{KT}}$")
-    ax1[1].axvline((Tl - TKT_C) * 1e3, ls="--", color="deeppink", zorder=11, label=r"$T_{\text{KT}}^{\text{corr}}$")
-
-    # 20 nm
-    file_20 = get_processed_data_path("20nm.npy")
-    Dc_eff_20 = 21.0531 * 1e-9
-
-    eps_inf, rho_bare, rho_ren, Tf, rhosb, rhosc, rhosc_c, Tl, Ts = RG_solution(file_20, Dc_eff_20)
-
-    ax[0].plot(Tf, 1 / eps_inf, "-")
-    ax[1].plot((Tl - Tf) * 1e3, rho_ren, "k-")
-
-    ax[1].plot((Tl - Ts) * 1e3, rhosb, "o", ms=2, c="tab:green", alpha=0.5, zorder=3)
-    ax[1].plot((Tl - Ts[Ts <= 2.1711]) * 1e3, rhosc[Ts <= 2.1711], "x", ms=4, c="tab:green", zorder=1)
-    ax[1].plot((Tl - Ts[Ts <= 2.1732]) * 1e3, rhosc_c[Ts <= 2.1732], "x", ms=4, c="tab:green", zorder=1)
-
-    ax1[2].plot((Tl - Ts) * 1e3, rhosb, "o", ms=3, c=cmap(5), alpha=1, zorder=3, label=r"$\rho_{\text{sb}}$")
-    ax1[2].plot(
-        (Tl - Ts[Ts <= 2.1711]) * 1e3,
-        rhosc[Ts <= 2.1711],
-        "x",
-        ms=3,
-        c="tab:green",
-        zorder=1,
-        label=r"$\rho_{\text{sc}}$",
-    )
-    ax1[2].plot((Tl - Ts[Ts <= 2.1732]) * 1e3, rhosc_c[Ts <= 2.1732], "x", ms=3, c="tab:green", zorder=1)
-    ax1[2].plot((Tl - Tf) * 1e3, rho_ren, "k-", label=r"$\rho_{\text{sc}}^{\text{ren}}$")
-
-    _, _, rho_ren, Tf, _, _, _, _, _ = RG_solution_no_rot(file_20, Dc_eff_20)
-    ax1[2].plot((Tl - Tf) * 1e3, rho_ren, "k--", label=r"$\rho_{\text{sb}}^{\text{ren}}$", zorder=3)
-
-    TKT_noC, rhos_jump_noC = TKT_cal(Dc_eff_20, rhosb[:-10], Ts[:-10], Tl, corr=False)
-    TKT_C, rhos_jump_C = TKT_cal(Dc_eff_20, rhosb, Ts, Tl, corr=True)
-
-    ax1[2].axvline((Tl - TKT_noC) * 1e3, ls="--", color="grey", zorder=10, label=r"$T_{\text{KT}}$")
-    ax1[2].axvline((Tl - TKT_C) * 1e3, ls="--", color="deeppink", zorder=11, label=r"$T_{\text{KT}}^{\text{corr}}$")
-
-    # Figure styling
     ax[1].set_xlim([-5, 40])
     ax[1].set_ylim([0, 30])
-
-    heights = ["10 nm", "15 nm", "20 nm"]
-    for i in range(3):
-        ax1[i].tick_params(direction="in", top=True, right=True, labelsize=8, which="both")
-        ax1[i].set_xlim([-5, 80])
-        ax1[i].set_ylim([0, 40])
-        ax1[i].legend(loc="best", framealpha=0, fontsize=8, markerscale=2, labelspacing=0.2, ncols=2)
-        ax1[i].text(-2.5, 33, rf"{heights[i]}", fontsize=8, weight="bold")
-
     ax1[1].set_ylabel(r"$\rho_{\text{s}}$ (kg m$^{-3}$)", fontsize=8)
     ax1[2].set_xlabel(r"($T_{\lambda} - T$) (mK)", fontsize=8)
 
@@ -407,10 +143,8 @@ def run_rg_analysis(save_fig: bool = True, show_fig: bool = False, output_filena
         out_path = get_figure_path(output_filename)
         fig1.savefig(out_path, transparent=True)
         print(f"Saved figure to: {out_path}")
-
     if show_fig:
         plt.show()
-
     return fig, fig1
 
 

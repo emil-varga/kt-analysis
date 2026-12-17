@@ -58,7 +58,8 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
-from kt_analysis.ahns import HBAR, KB, M_HE4, rhon_ch
+from kt_analysis.ahns import rhon_ch
+from kt_analysis.config import HBAR, KB, M_HE4
 
 # Loop-theory constants (Williams, arXiv:cond-mat/9807338)
 A0_LOOP = 4.0 * np.pi**3 / 3.0   # prefactor of the loop integral

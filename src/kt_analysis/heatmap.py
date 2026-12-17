@@ -1,169 +1,142 @@
 """
-Heatmap generation for nanochannel acoustic response sweeps.
-
-Constructs 2D frequency-temperature response amplitude color meshes
-for direct and cross acoustic modes across the lambda transition
-for 10 nm, 15 nm, and 20 nm confinements, with optional overlay
-of fitted resonance frequencies. Saves both publication-ready figures
-and processed 2D heatmap datasets in .npy format.
+2D frequency-temperature acoustic response heatmaps for 10 nm, 15 nm, and 20 nm nanochannels.
 """
 
+from __future__ import annotations
+
 import argparse
-import importlib
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-# if os.environ.get("DISPLAY") is None:
-#     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from tqdm import tqdm
 
-from kt_analysis.config import get_figure_path, get_processed_data_path, get_raw_data_path
-from kt_analysis.fitting import FitResult, RtoT, discover_and_sort_sweeps
+from kt_analysis.config import (
+    CHANNEL_NAMES,
+    CHANNELS,
+    get_figure_path,
+    get_processed_data_path,
+    load_npy_dict,
+    normalize_channel,
+)
+from kt_analysis.fitting import FitResult, discover_and_sort_sweeps, extract_temperature
 
 CHANNEL_CONFIGS: dict[str, dict[str, Any]] = {
     "10nm": {
-        "folder": "10nm_cooldown",
-        "default_fit": "10nm_meas31_cool.npy",
-        "fit_module": "kt_analysis.channel_10nm",
-        "fit_runner": "run_10nm_analysis",
-        "fmax": 1400.0,
-        "fmin": 10.0,
-        "N": 5,
-        "adaptive_N": False,
-        "vmax_d": 0.2,
-        "vmax_c": 0.15,
-        "inset_xlim": (2.12, 2.18),
-        "inset_ylim": (10.0, 450.0),
-        "inset_text_pos": (2.16, 380.0),
-        "f0_tmax": 2.1768,
-        "f1_tmax": 2.164,
-        "f0_min_f": 40.0,
-        "output_filename": "heatmap_10nm.png",
-        "data_filename": "heatmap_10nm.npy",
+        **CHANNELS["10nm"],
+        "N": 5, "adaptive_N": False,
+        "vmax_d": 0.2, "vmax_c": 0.15,
+        "inset_xlim": (2.12, 2.18), "inset_ylim": (10.0, 450.0), "inset_text_pos": (2.16, 380.0),
+        "f0_tmax": 2.1768, "f1_tmax": 2.164, "f0_min_f": 40.0,
+        "output_filename": "heatmap_10nm.png", "data_filename": "heatmap_10nm.npy",
     },
     "15nm": {
-        "folder": "15nm_cooldown",
-        "default_fit": "15nm_meas6_cool.npy",
-        "fit_module": "kt_analysis.channel_15nm",
-        "fit_runner": "run_15nm_analysis",
-        "fmax": 1500.0,
-        "fmin": 10.0,
-        "N": 15,
-        "adaptive_N": True,
-        "vmax_d": 0.2,
-        "vmax_c": 0.3,
-        "inset_xlim": (2.12, 2.18),
-        "inset_ylim": (50.0, 500.0),
-        "inset_text_pos": (2.16, 400.0),
-        "f0_tmax": 2.1755,
-        "f1_tmax": 2.1666,
-        "f0_min_f": None,
-        "output_filename": "heatmap_15nm.png",
-        "data_filename": "heatmap_15nm.npy",
+        **CHANNELS["15nm"],
+        "N": 15, "adaptive_N": True,
+        "vmax_d": 0.2, "vmax_c": 0.3,
+        "inset_xlim": (2.12, 2.18), "inset_ylim": (50.0, 500.0), "inset_text_pos": (2.16, 400.0),
+        "f0_tmax": 2.1755, "f1_tmax": 2.1666, "f0_min_f": None,
+        "output_filename": "heatmap_15nm.png", "data_filename": "heatmap_15nm.npy",
     },
     "20nm": {
-        "folder": "20nm_cooldown",
-        "default_fit": "20nm_meas782_cool.npy",
-        "fit_module": "kt_analysis.channel_20nm",
-        "fit_runner": "run_20nm_analysis",
-        "fmax": 1500.0,
-        "fmin": 10.0,
-        "N": 3,
-        "adaptive_N": False,
-        "vmax_d": 0.08,
-        "vmax_c": 0.12,
-        "inset_xlim": (2.12, 2.18),
-        "inset_ylim": (50.0, 600.0),
-        "inset_text_pos": (2.16, 500.0),
-        "f0_tmax": 2.1788,
-        "f1_tmax": 2.1745,
-        "f0_min_f": None,
-        "output_filename": "heatmap_20nm.png",
-        "data_filename": "heatmap_20nm.npy",
+        **CHANNELS["20nm"],
+        "N": 3, "adaptive_N": False,
+        "vmax_d": 0.08, "vmax_c": 0.12,
+        "inset_xlim": (2.12, 2.18), "inset_ylim": (50.0, 600.0), "inset_text_pos": (2.16, 500.0),
+        "f0_tmax": 2.1788, "f1_tmax": 2.1745, "f0_min_f": None,
+        "output_filename": "heatmap_20nm.png", "data_filename": "heatmap_20nm.npy",
     },
 }
 
-
-def normalize_channel(
-    channel: str | None = None,
-    folder: str | Path | None = None,
-) -> str:
-    """
-    Normalize channel or folder identifier to one of '10nm', '15nm', '20nm'.
-
-    Parameters
-    ----------
-    channel : str, optional
-        Channel string (e.g., '10', '10nm', 'channel_10nm').
-    folder : str or Path, optional
-        Folder name or path (e.g., '10nm_cooldown').
-
-    Returns
-    -------
-    str
-        Canonical channel key ('10nm', '15nm', or '20nm').
-
-    Raises
-    ------
-    ValueError
-        If neither channel nor folder can be resolved to a supported channel.
-    """
-    if channel:
-        ch = str(channel).strip().lower()
-        if "10" in ch:
-            return "10nm"
-        if "20" in ch:
-            return "20nm"
-        if "15" in ch:
-            return "15nm"
-    if folder:
-        f_str = str(folder).strip().lower()
-        if "10" in f_str:
-            return "10nm"
-        if "20" in f_str:
-            return "20nm"
-        if "15" in f_str:
-            return "15nm"
-    raise ValueError(
-        f"Unable to determine channel from channel={channel!r}, folder={folder!r}. "
-        "Please specify a valid channel ('10nm', '15nm', or '20nm')."
-    )
+_HM_SIGNAL_KEYS = ("ydir_x (V)", "ydir_y (V)", "xcross_x (V)", "xcross_y (V)")
 
 
-def load_heatmap_data(
-    channel: str,
-    filename: str | None = None,
-) -> dict[str, Any]:
-    """
-    Load precomputed 2D response heatmap dataset in .npy format.
-
-    Parameters
-    ----------
-    channel : str
-        Channel identifier ('10nm', '15nm', '20nm').
-    filename : str, optional
-        Custom filename in data/processed/. If None, uses default for channel.
-
-    Returns
-    -------
-    dict
-        Dictionary containing temperature ('T (K)'), pressure ('P (Torr)'),
-        frequency ('f (Hz)'), complex direct ('direct (V)'),
-        complex cross ('cross (V)') response matrices, and channel key ('channel').
-    """
-    channel_key = normalize_channel(channel)
-    cfg = CHANNEL_CONFIGS[channel_key]
-    target_name = filename if filename is not None else cfg["data_filename"]
-    path = get_processed_data_path(target_name)
+def load_heatmap_data(channel: str, filename: str | None = None) -> dict[str, Any]:
+    """Load precomputed 2D heatmap dataset; fail loudly if it has not been generated yet."""
+    ch = normalize_channel(channel)
+    path = get_processed_data_path(filename or CHANNEL_CONFIGS[ch]["data_filename"])
     if not path.exists():
-        # If cache does not exist, compute and save it
-        print(f"Processed heatmap file {path} not found. Generating...")
-        generate_heatmap(channel=channel_key, save_data=True, save_fig=False, progress=False)
-    return np.load(path, allow_pickle=True).item()
+        raise FileNotFoundError(
+            f"Processed heatmap file not found: {path}. "
+            f"Run `python -m kt_analysis.heatmap --channel {ch}` first."
+        )
+    return load_npy_dict(path)
+
+
+def _load_fit_overlay(fit_data: FitResult | dict | str | Path | None, cfg: dict[str, Any]) -> FitResult:
+    if isinstance(fit_data, FitResult):
+        return fit_data
+    if isinstance(fit_data, dict):
+        return FitResult.from_dict(fit_data)
+    if isinstance(fit_data, (str, Path)):
+        return FitResult.load(fit_data)
+    if fit_data is not None:
+        raise TypeError(f"Unsupported type for fit_data: {type(fit_data)}")
+
+    path = get_processed_data_path(cfg["default_fit"])
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Fitted resonance file not found: {path}. "
+            f"Run `python -m kt_analysis.fitting --channel {normalize_channel(folder=cfg['folder'])}` first."
+        )
+    return FitResult.load(path)
+
+
+def _compute_heatmap_matrices(
+    target: str | Path,
+    channel_key: str,
+    cfg: dict[str, Any],
+    recalT: bool,
+    progress: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    temp_source = "recalibrated" if recalT else "readout"
+    files, _ = discover_and_sort_sweeps(target, temp_source=temp_source, ascending=True)
+
+    f_sample = np.asarray(load_npy_dict(files[0])["f (Hz)"])
+    df = float(f_sample[1] - f_sample[0])
+    f_start = float(cfg["fmin"]) if cfg.get("fmin") is not None else float(f_sample[0])
+    f_end = float(cfg["fmax"])
+    for idx in (0, len(files) // 4, len(files) // 2, 3 * len(files) // 4, len(files) - 1):
+        f_end = min(f_end, float(load_npy_dict(files[idx])["f (Hz)"][-1]))
+    f_common = np.arange(f_start, f_end + 1e-6, df)
+
+    N_default, adaptive_N = int(cfg["N"]), bool(cfg["adaptive_N"])
+    Ts, Ps, direct_list, cross_list = [], [], [], []
+    acc = {k: np.zeros_like(f_common) for k in _HM_SIGNAL_KEYS}
+    T_sum = P_sum = 0.0
+    count = 0
+
+    def flush():
+        nonlocal acc, T_sum, P_sum, count
+        Ts.append(T_sum / count)
+        Ps.append(P_sum / count)
+        direct_list.append((acc["ydir_x (V)"] + 1j * acc["ydir_y (V)"]) / count)
+        cross_list.append((acc["xcross_x (V)"] + 1j * acc["xcross_y (V)"]) / count)
+        acc = {k: np.zeros_like(f_common) for k in _HM_SIGNAL_KEYS}
+        T_sum = P_sum = 0.0
+        count = 0
+
+    for file in tqdm(files, desc=f"Generating {channel_key} heatmap", unit="sweep", disable=not progress):
+        d = load_npy_dict(file)
+        T = extract_temperature(d, temp_source=temp_source)
+        P = float(d.get("pressure (Torr)", 0.0))
+        f_raw = np.asarray(d["f (Hz)"])
+        same_grid = len(f_raw) == len(f_common) and np.isclose(f_raw[-1], f_common[-1])
+        for k in _HM_SIGNAL_KEYS:
+            acc[k] += np.asarray(d[k]) if same_grid else np.interp(f_common, f_raw, np.asarray(d[k]))
+        T_sum += T
+        P_sum += P
+        count += 1
+        if count >= (5 if (adaptive_N and T <= 2.0) else N_default):
+            flush()
+    if count > 0:
+        flush()
+
+    Ts_arr, Ps_arr = np.array(Ts), np.array(Ps)
+    order = np.argsort(Ts_arr)
+    return Ts_arr[order], Ps_arr[order], f_common, np.array(direct_list)[order], np.array(cross_list)[order]
 
 
 def generate_heatmap(
@@ -187,458 +160,133 @@ def generate_heatmap(
     vmax_direct: float | None = None,
     vmax_cross: float | None = None,
 ) -> plt.Figure:
-    """
-    Generate 2D acoustic response frequency vs temperature heatmaps with optional fitted frequencies overlay.
-
-    Supports 10 nm, 15 nm, and 20 nm nanochannel confinements. Automatically harmonizes
-    differing sweep frequency grids, and optionally saves processed 2D mesh matrices to .npy format.
-
-    Parameters
-    ----------
-    folder : str or Path, optional
-        Folder containing raw sweep .npy files or confinement name. Inferred from `channel` if None.
-    channel : str, optional
-        Channel identifier ('10nm', '15nm', or '20nm'). Inferred from `folder` if None.
-    fit_data : FitResult, dict, str, or Path, optional
-        Fitted resonance frequencies to plot on top of the heatmap. If None and overlay_fits is True,
-        loads from the precomputed channel dataset in data/processed/.
-    overlay_fits : bool, default True
-        Whether to overlay fitted resonance frequency modes on top of the heatmap.
-    save_fig : bool, default True
-        Whether to save figure to the figures folder.
-    show_plots : bool, default False
-        Whether to call plt.show().
-    output_filename : str, optional
-        Filename to save within the figures directory. Defaults to 'heatmap_<channel>.png'.
-    save_data : bool, default True
-        Whether to save processed 2D frequency-temperature response arrays to data/processed/<data_filename>.npy.
-    data_filename : str, optional
-        Filename for saving processed heatmap data in data/processed/. Defaults to 'heatmap_<channel>.npy'.
-    use_cached_data : bool, default False
-        If True and cached .npy file exists, loads data directly from disk instead of reprocessing sweeps.
-    progress : bool, default True
-        Whether to display a progress bar when processing raw sweeps.
-    color_f0 : str, default "cyan"
-        Marker color for mode 0 ($f_0$).
-    color_f1 : str, default "red"
-        Marker color for mode 1 ($f_1$).
-    marker_size : float, default 0.25
-        Point marker size for overlaid frequencies.
-    show_legend : bool, default True
-        Whether to display a legend for the overlaid modes in each panel.
-    filter_superfluid : bool, default True
-        Whether to filter out high-temperature post-transition fitting artifacts near and above T_lambda.
-    recalT : bool, default True
-        Whether to recalibrate temperature from thermometer resistance using RtoT().
-    vmax_direct : float, optional
-        Maximum amplitude limit for Direct colormap. If None, uses channel default.
-    vmax_cross : float, optional
-        Maximum amplitude limit for Cross colormap. If None, uses channel default.
-
-    Returns
-    -------
-    matplotlib.figure.Figure
-        The constructed matplotlib figure object.
-    """
+    """Generate 2D frequency-temperature acoustic response heatmaps with optional fitted mode overlays."""
     plt.close("all")
-
     channel_key = normalize_channel(channel, folder)
     cfg = CHANNEL_CONFIGS[channel_key]
+    data_path = get_processed_data_path(data_filename or cfg["data_filename"])
 
-    target_data_filename = data_filename if data_filename is not None else cfg["data_filename"]
-    data_path = get_processed_data_path(target_data_filename)
-
-    loaded_from_cache = False
     if use_cached_data and data_path.exists():
-        cached_dict = np.load(data_path, allow_pickle=True).item()
-        Ts = np.asarray(cached_dict["T (K)"])
-        f_common = np.asarray(cached_dict["f (Hz)"])
-        direct_signal = np.asarray(cached_dict.get("direct (V)", cached_dict.get("direct")))
-        cross_signal = np.asarray(cached_dict.get("cross (V)", cached_dict.get("cross")))
-        Ps = np.asarray(cached_dict.get("P (Torr)", cached_dict.get("P", np.zeros_like(Ts))))
-        loaded_from_cache = True
-
-    if not loaded_from_cache:
+        cached = load_npy_dict(data_path)
+        Ts = np.asarray(cached["T (K)"])
+        Ps = np.asarray(cached.get("P (Torr)", np.zeros_like(Ts)))
+        f_common = np.asarray(cached["f (Hz)"])
+        direct_signal = np.asarray(cached["direct (V)"])
+        cross_signal = np.asarray(cached["cross (V)"])
+    else:
         target = cfg["folder"] if folder is None else folder
-        files, _ = discover_and_sort_sweeps(target, recalT=recalT, ascending=True)
-        if not files:
-            raise FileNotFoundError(f"No .npy sweep files found for target '{target}'")
-
-        # Construct unified common frequency grid
-        sample_d = np.load(files[0], allow_pickle=True).item()
-        f_sample = np.array(sample_d["f (Hz)"])
-        df = float(f_sample[1] - f_sample[0])
-        f_start = float(cfg["fmin"]) if cfg.get("fmin") is not None else float(f_sample[0])
-        f_end = float(cfg["fmax"])
-
-        # Check sweep boundaries across representative files
-        for sample_file in [
-            files[0],
-            files[len(files) // 4],
-            files[len(files) // 2],
-            files[3 * len(files) // 4],
-            files[-1],
-        ]:
-            f_check = np.load(sample_file, allow_pickle=True).item()["f (Hz)"]
-            f_end = min(f_end, float(f_check[-1]))
-
-        f_common = np.arange(f_start, f_end + 1e-6, df)
-
-        # Accumulate and average sweeps
-        N_default = int(cfg["N"])
-        adaptive_N = bool(cfg.get("adaptive_N", False))
-
-        Ts = []
-        Ps = []
-
-        count = 0
-        ydir_xs = np.zeros_like(f_common)
-        ydir_ys = np.zeros_like(f_common)
-        xcross_xs = np.zeros_like(f_common)
-        xcross_ys = np.zeros_like(f_common)
-        Tss = 0.0
-        Pss = 0.0
-
-        direct_signal = []
-        cross_signal = []
-
-        for file in tqdm(
-            files,
-            desc=f"Generating {channel_key} heatmap",
-            unit="sweep",
-            disable=not progress,
-        ):
-            d = np.load(file, allow_pickle=True).item()
-            R = d.get("TTRG_B (ohm)", 0.0)
-            T = RtoT(R) if (recalT and R > 0) else d.get("TTRG_B (K)", 0.0)
-            P = d.get("pressure (Torr)", 0.0)
-
-            f_raw = np.array(d["f (Hz)"])
-            if len(f_raw) == len(f_common) and np.isclose(f_raw[-1], f_common[-1]):
-                yd_x = np.array(d["ydir_x (V)"])
-                yd_y = np.array(d["ydir_y (V)"])
-                xc_x = np.array(d["xcross_x (V)"])
-                xc_y = np.array(d["xcross_y (V)"])
-            else:
-                yd_x = np.interp(f_common, f_raw, np.array(d["ydir_x (V)"]))
-                yd_y = np.interp(f_common, f_raw, np.array(d["ydir_y (V)"]))
-                xc_x = np.interp(f_common, f_raw, np.array(d["xcross_x (V)"]))
-                xc_y = np.interp(f_common, f_raw, np.array(d["xcross_y (V)"]))
-
-            ydir_xs += yd_x
-            ydir_ys += yd_y
-            xcross_xs += xc_x
-            xcross_ys += xc_y
-            Tss += T
-            Pss += P
-            count += 1
-
-            N_target = 5 if (adaptive_N and T <= 2.0) else N_default
-            if count >= N_target:
-                yd_z = ydir_xs / count + 1j * ydir_ys / count
-                xc_z = xcross_xs / count + 1j * xcross_ys / count
-
-                Ts.append(Tss / count)
-                Ps.append(Pss / count)
-                direct_signal.append(yd_z)
-                cross_signal.append(xc_z)
-
-                ydir_xs = np.zeros_like(f_common)
-                ydir_ys = np.zeros_like(f_common)
-                xcross_xs = np.zeros_like(f_common)
-                xcross_ys = np.zeros_like(f_common)
-                Tss = 0.0
-                Pss = 0.0
-                count = 0
-
-        if count > 0:
-            yd_z = ydir_xs / count + 1j * ydir_ys / count
-            xc_z = xcross_xs / count + 1j * xcross_ys / count
-            Ts.append(Tss / count)
-            Ps.append(Pss / count)
-            direct_signal.append(yd_z)
-            cross_signal.append(xc_z)
-
-        direct_signal = np.array(direct_signal)
-        cross_signal = np.array(cross_signal)
-        Ps = np.array(Ps)
-
-        Tsarg = np.argsort(Ts)
-        Ts = np.sort(Ts)
-        direct_signal = direct_signal[Tsarg]
-        cross_signal = cross_signal[Tsarg]
-        Ps = Ps[Tsarg]
-
-        # Save processed heatmap data in .npy format
+        Ts, Ps, f_common, direct_signal, cross_signal = _compute_heatmap_matrices(
+            target, channel_key, cfg, recalT=recalT, progress=progress
+        )
         if save_data:
-            heatmap_data = {
-                "T (K)": Ts,
-                "P (Torr)": Ps,
-                "f (Hz)": f_common,
-                "direct (V)": direct_signal,
-                "cross (V)": cross_signal,
-                "channel": channel_key,
-            }
-            np.save(data_path, heatmap_data)
+            np.save(
+                data_path,
+                {
+                    "T (K)": Ts,
+                    "P (Torr)": Ps,
+                    "f (Hz)": f_common,
+                    "direct (V)": direct_signal,
+                    "cross (V)": cross_signal,
+                    "channel": channel_key,
+                },
+            )
             print(f"Saved processed heatmap data to: {data_path}")
 
-    # Load fitted resonance frequencies if overlay is requested
-    fit_res: FitResult | None = None
-    if overlay_fits:
-        if fit_data is not None:
-            if isinstance(fit_data, FitResult):
-                fit_res = fit_data
-            elif isinstance(fit_data, dict):
-                fit_res = FitResult.from_dict(fit_data)
-            elif isinstance(fit_data, (str, Path)):
-                fit_res = FitResult.load(fit_data)
-            else:
-                raise TypeError(f"Unsupported type for fit_data: {type(fit_data)}")
-        else:
-            default_processed = get_processed_data_path(cfg["default_fit"])
-            if default_processed.exists():
-                fit_res = FitResult.load(default_processed)
-            else:
-                try:
-                    mod = importlib.import_module(cfg["fit_module"])
-                    runner = getattr(mod, cfg["fit_runner"])
-                    data_dict = runner(save=True)
-                    fit_res = FitResult.from_dict(data_dict)
-                except Exception as exc:
-                    print(f"Warning: Could not compute or load default fit data: {exc}")
-                    fit_res = None
+    fit_res = _load_fit_overlay(fit_data, cfg) if overlay_fits else None
 
     X, Y = np.meshgrid(Ts, f_common)
-
     vmax_d = vmax_direct if vmax_direct is not None else float(cfg["vmax_d"])
     vmax_c = vmax_cross if vmax_cross is not None else float(cfg["vmax_c"])
-
-    fig, ax = plt.subplots(1, 2, figsize=(5.14 * 2 / 3, 2), constrained_layout=True)
-    ax[0].pcolormesh(X, Y, direct_signal.real.T, vmin=0, vmax=vmax_d, cmap="inferno")
-    ax[1].pcolormesh(X, Y, cross_signal.real.T, vmin=0, vmax=vmax_c, cmap="inferno")
-
-    ax[0].tick_params(top=True, right=True, direction="in", color="white", width=2, labelsize=7)
-    ax[1].tick_params(top=True, right=True, direction="in", color="white", width=2, labelsize=7)
-
     Tl = 2.1713
-    ax[0].axvline(Tl, ls="--", color="white", lw=1)
-    ax[1].axvline(Tl, ls="--", color="white", lw=1)
-
-    ax[0].set_xlim([1.25, 2.18])
-    ax[1].set_xlim([1.25, 2.18])
-    ax[0].set_ylim([f_common.min(), cfg["fmax"]])
-    ax[1].set_ylim([f_common.min(), cfg["fmax"]])
-
-    ax[0].set_title("Direct", fontsize=7)
-    ax[1].set_title("Cross", fontsize=7)
-    ax[0].set_ylabel("Frequency (Hz)", fontsize=7)
-    ax[0].set_xlabel(r"$T$ (K)", fontsize=7)
-    ax[1].set_xlabel(r"$T$ (K)", fontsize=7)
-
-    # Insets
     x1, x2 = cfg["inset_xlim"]
     y1, y2 = cfg["inset_ylim"]
     tx, ty = cfg["inset_text_pos"]
 
-    axins0 = ax[0].inset_axes([0.05, 0.05, 0.47, 0.47], xlim=(x1, x2), ylim=(y1, y2), xticklabels=[], yticklabels=[])
-    axins0.pcolormesh(X, Y, direct_signal.real.T, vmin=0, vmax=vmax_d * 0.75, cmap="inferno")
-    axins0.tick_params(top=True, right=True, direction="in", color="white")
-    axins0.axvline(Tl, ls="--", color="white", lw=1)
-    axins0.text(tx, ty, r"$T_{\lambda}$", color="white", fontsize=7)
-    ax[0].indicate_inset_zoom(axins0, edgecolor="white", lw=2)
+    fig, axes = plt.subplots(1, 2, figsize=(5.14 * 2 / 3, 2), constrained_layout=True)
+    insets = []
+    for ax, signal, vmax, title in zip(axes, (direct_signal, cross_signal), (vmax_d, vmax_c), ("Direct", "Cross")):
+        ax.pcolormesh(X, Y, signal.real.T, vmin=0, vmax=vmax, cmap="inferno")
+        ax.tick_params(top=True, right=True, direction="in", color="white", width=2, labelsize=7)
+        ax.axvline(Tl, ls="--", color="white", lw=1)
+        ax.set_xlim([1.25, 2.18])
+        ax.set_ylim([f_common.min(), cfg["fmax"]])
+        ax.set_title(title, fontsize=7)
+        ax.set_xlabel(r"$T$ (K)", fontsize=7)
 
-    axins1 = ax[1].inset_axes([0.05, 0.05, 0.47, 0.47], xlim=(x1, x2), ylim=(y1, y2), xticklabels=[], yticklabels=[])
-    axins1.pcolormesh(X, Y, cross_signal.real.T, vmin=0, vmax=vmax_c * 0.75, cmap="inferno")
-    axins1.tick_params(top=True, right=True, direction="in", color="white")
-    axins1.axvline(Tl, ls="--", color="white", lw=1)
-    axins1.text(tx, ty, r"$T_{\lambda}$", color="white", fontsize=7)
-    ax[1].indicate_inset_zoom(axins1, edgecolor="white", lw=2)
+        axins = ax.inset_axes([0.05, 0.05, 0.47, 0.47], xlim=(x1, x2), ylim=(y1, y2), xticklabels=[], yticklabels=[])
+        axins.pcolormesh(X, Y, signal.real.T, vmin=0, vmax=vmax * 0.75, cmap="inferno")
+        axins.tick_params(top=True, right=True, direction="in", color="white")
+        axins.axvline(Tl, ls="--", color="white", lw=1)
+        axins.text(tx, ty, r"$T_{\lambda}$", color="white", fontsize=7)
+        ax.indicate_inset_zoom(axins, edgecolor="white", lw=2)
+        for spine in axins.spines.values():
+            spine.set_color("white")
+        insets.append(axins)
+    axes[0].set_ylabel("Frequency (Hz)", fontsize=7)
 
-    for spine in axins1.spines.values():
-        spine.set_color("white")
-    for spine in axins0.spines.values():
-        spine.set_color("white")
-
-    # Overlay fitted resonance frequencies on main axes and insets
-    if overlay_fits and fit_res is not None:
+    if fit_res is not None:
         T_fit = np.asarray(fit_res.T)
-        f01_d = np.asarray(fit_res.f01_dir)
-        f02_d = np.asarray(fit_res.f02_dir)
-        f01_c = np.asarray(fit_res.f01_cr)
-        f02_c = np.asarray(fit_res.f02_cr)
-
-        if filter_superfluid:
-            tmax_0 = cfg["f0_tmax"]
-            tmax_1 = cfg["f1_tmax"]
-            min_f0 = cfg.get("f0_min_f")
-
-            m_f01_d = (T_fit <= tmax_0) & ~np.isnan(f01_d)
-            m_f02_d = (T_fit <= tmax_1) & ~np.isnan(f02_d)
-            m_f01_c = (T_fit <= tmax_0) & ~np.isnan(f01_c)
-            m_f02_c = (T_fit <= tmax_1) & ~np.isnan(f02_c)
-
-            if min_f0 is not None:
-                m_f01_d &= f01_d >= min_f0
-                m_f01_c &= f01_c >= min_f0
-
-            if channel_key == "20nm":
-                # Reject spurious lock-in line pickup artifact near 1213 Hz above 2.16 K
-                m_f02_d &= ~((T_fit > 2.16) & (f02_d > 1000.0))
-                m_f02_c &= ~((T_fit > 2.16) & (f02_c > 1000.0))
-        else:
-            m_f01_d = ~np.isnan(f01_d)
-            m_f02_d = ~np.isnan(f02_d)
-            m_f01_c = ~np.isnan(f01_c)
-            m_f02_c = ~np.isnan(f02_c)
-
-        # Plot fitted resonance points on main panels
-        ax[0].plot(
-            T_fit[m_f01_d],
-            f01_d[m_f01_d],
-            "o",
-            color=color_f0,
-            ms=marker_size,
-            label=r"$f_0$",
+        mode_pairs = (
+            (np.asarray(fit_res.f01_dir), np.asarray(fit_res.f02_dir)),
+            (np.asarray(fit_res.f01_cr), np.asarray(fit_res.f02_cr)),
         )
-        ax[0].plot(
-            T_fit[m_f02_d],
-            f02_d[m_f02_d],
-            "o",
-            color=color_f1,
-            ms=marker_size,
-            label=r"$f_1$",
-        )
-        ax[1].plot(
-            T_fit[m_f01_c],
-            f01_c[m_f01_c],
-            "o",
-            color=color_f0,
-            ms=marker_size,
-            label=r"$f_0$",
-        )
-        ax[1].plot(
-            T_fit[m_f02_c],
-            f02_c[m_f02_c],
-            "o",
-            color=color_f1,
-            ms=marker_size,
-            label=r"$f_1$",
-        )
+        for ax, axins, (f01, f02) in zip(axes, insets, mode_pairs):
+            m1, m2 = ~np.isnan(f01), ~np.isnan(f02)
+            if filter_superfluid:
+                m1 &= T_fit <= cfg["f0_tmax"]
+                m2 &= T_fit <= cfg["f1_tmax"]
+                if cfg.get("f0_min_f") is not None:
+                    m1 &= f01 >= cfg["f0_min_f"]
+                if channel_key == "20nm":
+                    m2 &= ~((T_fit > 2.16) & (f02 > 1000.0))
 
-        # Plot fitted resonance points on zoomed insets
-        axins0.plot(T_fit[m_f01_d], f01_d[m_f01_d], "o", color=color_f0, ms=marker_size)
-        axins0.plot(T_fit[m_f02_d], f02_d[m_f02_d], "o", color=color_f1, ms=marker_size)
-        axins1.plot(T_fit[m_f01_c], f01_c[m_f01_c], "o", color=color_f0, ms=marker_size)
-        axins1.plot(T_fit[m_f02_c], f02_c[m_f02_c], "o", color=color_f1, ms=marker_size)
+            for target_ax, with_label in ((ax, True), (axins, False)):
+                target_ax.plot(T_fit[m1], f01[m1], "o", color=color_f0, ms=marker_size, label=r"$f_0$" if with_label else None)
+                target_ax.plot(T_fit[m2], f02[m2], "o", color=color_f1, ms=marker_size, label=r"$f_1$" if with_label else None)
 
-        if show_legend:
-            for a in ax:
-                a.legend(
-                    loc="upper right",
-                    framealpha=0.4,
-                    facecolor="black",
-                    edgecolor="white",
-                    fontsize=6,
-                    labelcolor="white",
+            if show_legend:
+                ax.legend(
+                    loc="upper right", framealpha=0.4, facecolor="black",
+                    edgecolor="white", fontsize=6, labelcolor="white",
                 )
 
-    target_filename = output_filename if output_filename is not None else cfg["output_filename"]
     if save_fig:
-        out_path = get_figure_path(target_filename)
+        out_path = get_figure_path(output_filename or cfg["output_filename"])
         fig.savefig(out_path, dpi=600, transparent=True)
         print(f"Saved heatmap figure to: {out_path}")
-
     if show_plots:
         plt.show()
-
     return fig
 
 
 def generate_all_heatmaps(
-    channels: Sequence[str] = ("10nm", "15nm", "20nm"),
+    channels: Sequence[str] = CHANNEL_NAMES,
     save_fig: bool = True,
     save_data: bool = True,
     show_plots: bool = False,
     progress: bool = True,
     use_cached_data: bool = False,
 ) -> dict[str, plt.Figure]:
-    """
-    Generate response heatmaps with fitted frequency overlays for all specified channels.
-
-    Parameters
-    ----------
-    channels : tuple or list of str, default ("10nm", "15nm", "20nm")
-        Channels to generate heatmaps for.
-    save_fig : bool, default True
-        Whether to save figures to the standard figures directory.
-    save_data : bool, default True
-        Whether to save processed 2D heatmap data matrices to data/processed/.
-    show_plots : bool, default False
-        Whether to display figures interactively.
-    progress : bool, default True
-        Whether to show progress bar during processing.
-    use_cached_data : bool, default False
-        Whether to use cached .npy data if available.
-
-    Returns
-    -------
-    dict of {channel: Figure}
-        Dictionary mapping channel name to created Figure.
-    """
-    figures = {}
-    for ch in channels:
-        print("\n==========================================")
-        print(f"  Generating Heatmap for Channel: {ch}")
-        print("==========================================")
-        fig = generate_heatmap(
-            channel=ch,
-            save_fig=save_fig,
-            save_data=save_data,
-            show_plots=show_plots,
-            progress=progress,
-            use_cached_data=use_cached_data,
+    """Generate response heatmaps for all specified channels."""
+    return {
+        ch: generate_heatmap(
+            channel=ch, save_fig=save_fig, save_data=save_data,
+            show_plots=show_plots, progress=progress, use_cached_data=use_cached_data,
         )
-        figures[ch] = fig
-    return figures
+        for ch in channels
+    }
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate 2D acoustic response frequency vs temperature heatmaps.")
-    parser.add_argument(
-        "--channel",
-        choices=["10nm", "15nm", "20nm", "all"],
-        default="all",
-        help="Channel to generate (default: all)",
-    )
-    parser.add_argument(
-        "--show",
-        action="store_true",
-        help="Show plots interactively",
-    )
-    parser.add_argument(
-        "--no-save-data",
-        action="store_true",
-        help="Do not save processed heatmap data in .npy format",
-    )
-    parser.add_argument(
-        "--cached",
-        action="store_true",
-        help="Use preprocessed .npy heatmap data if available",
-    )
+    parser = argparse.ArgumentParser(description="Generate 2D acoustic response heatmaps.")
+    parser.add_argument("--channel", choices=[*CHANNEL_NAMES, "all"], default="all")
+    parser.add_argument("--show", action="store_true")
+    parser.add_argument("--no-save-data", action="store_true")
+    parser.add_argument("--cached", action="store_true")
     args = parser.parse_args()
 
-    if args.channel == "all":
-        generate_all_heatmaps(
-            save_fig=True,
-            save_data=not args.no_save_data,
-            show_plots=args.show,
-            use_cached_data=args.cached,
-        )
-    else:
-        generate_heatmap(
-            channel=args.channel,
-            save_fig=True,
-            save_data=not args.no_save_data,
-            show_plots=args.show,
-            use_cached_data=args.cached,
-        )
+    targets = CHANNEL_NAMES if args.channel == "all" else (args.channel,)
+    generate_all_heatmaps(
+        channels=targets, save_fig=True, save_data=not args.no_save_data,
+        show_plots=args.show, use_cached_data=args.cached,
+    )
